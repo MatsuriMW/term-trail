@@ -55,6 +55,13 @@ describe('MV3 manifest & v1.3 red-line guards', () => {
       for (const file of readdirSync(csDir).filter((f) => f.endsWith('.css'))) {
         expect(readFileSync(resolve(csDir, file), 'utf8')).not.toMatch(/\d(?:\.\d+)?rem\b/);
       }
+      for (const file of readdirSync(csDir).filter((f) => f.endsWith('.js'))) {
+        const builtJs = readFileSync(resolve(csDir, file), 'utf8');
+        expect(builtJs).not.toContain('wikipedia.org/api');
+        expect(builtJs).not.toContain('developer.mozilla.org/api');
+        expect(builtJs).not.toContain('api.anthropic.com');
+        expect(builtJs).not.toContain('api.openai.com');
+      }
     }
   });
 });

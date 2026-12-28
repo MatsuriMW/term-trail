@@ -56,6 +56,9 @@ export class TermTrailDb extends Dexie {
       termMastery: 'normalizedTerm, status, lastLookedUpAt, lookupCount',
       usageStats: 'monthKey',
     });
+    this.version(2).stores({
+      nodes: 'id, trailId, normalizedUrl, tabId, anchorScopeId, [trailId+normalizedUrl]',
+    });
   }
 }
 
@@ -116,6 +119,8 @@ export function createEmptySessionState(): SessionHotState {
   return {
     tabToNode: {},
     groupToTrail: {},
+    scopeToTrail: {},
+    pendingRedirects: {},
     pendingIntents: [],
   };
 }
@@ -134,6 +139,14 @@ function normalizeSessionState(raw: unknown): SessionHotState {
     groupToTrail:
       candidate.groupToTrail && typeof candidate.groupToTrail === 'object'
         ? { ...candidate.groupToTrail }
+        : {},
+    scopeToTrail:
+      candidate.scopeToTrail && typeof candidate.scopeToTrail === 'object'
+        ? { ...candidate.scopeToTrail }
+        : {},
+    pendingRedirects:
+      candidate.pendingRedirects && typeof candidate.pendingRedirects === 'object'
+        ? { ...candidate.pendingRedirects }
         : {},
     activeFocus: candidate.activeFocus
       ? { ...candidate.activeFocus }

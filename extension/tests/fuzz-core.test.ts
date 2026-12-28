@@ -5,7 +5,9 @@ import {
   pruneExpiredPendingIntents,
   type SessionStorageAdapter,
 } from '../src/shared/db';
+import { exportTrailToMarkdown } from '../src/shared/export-markdown';
 import { isExcludedUrl } from '../src/shared/privacy';
+import { detectSearchHub, normalizeUrl } from '../src/shared/url-utils';
 
 function createRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -133,5 +135,37 @@ describe('Deterministic core fuzz invariants', () => {
     }
     expect(isExcludedUrl('https://developer.mozilla.org/en-US/')).toBe(false);
     expect(isExcludedUrl('https://example.com/article')).toBe(false);
+  });
+
+  it('normalizeUrl is idempotent and strips tracking parameters under randomized queries', () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 4);
+    for (let i = 0; i < iters; i++) {
+      const k = Math.floor(rng() * 999);
+      const raw = `HTTPS://Example.COM:443/docs/p${k}/?utm_source=x&fbclid=${k}&b=2&a=1#frag-${k}`;
+      const once = normalizeUrl(raw);
+      const twice = normalizeUrl(once);
+      expect(once).toBe(twice);
+      expect(once).not.toContain('utm_source');
+      expect(once).not.toContain('fbclid');
+      expect(once).not.toContain('#frag');
+      expect(once.endsWith('?a=1&b=2')).toBe(true);
+    }
+  });
+
+  it('detectSearchHub and exportTrailToMarkdown remain invariant on randomized titles', () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 5);
+    expect(detectSearchHub('https://www.google.com/search?q=PagedAttention').isSearchHub).toBe(true);
+    for (let i = 0; i < Math.min(iters, 60); i++) {
+      const suffix = `item-${Math.floor(rng() * 10000)}`;
+      const md = exportTrailToMarkdown(
+        { id: 't-1', title: `Title "${suffix}"`, rootNodeId: 'n-1', color: 'blue', status: 'active', createdAt: 1, updatedAt: 2 },
+        [{ id: 'n-1', trailId: 't-1', url: `https://example.com/${suffix}`, normalizedUrl: `https://example.com/${suffix}`, title: `Node "${suffix}"`, dwellMs: i * 500, isSearchHub: false, lookups: [], keyTakeaways: [], createdAt: 1, lastActiveAt: 2 }],
+        []
+      );
+      expect(md).toContain('```mermaid\nflowchart TD');
+      expect(md).not.toContain(`["Node "${suffix}""]`);
+    }
   });
 });

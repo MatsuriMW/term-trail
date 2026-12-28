@@ -14,6 +14,7 @@
     "verify": "npm run typecheck && npm run build && npm run test"
   },
   "dependencies": {
+    "defuddle": "^0.19.13",
     "dexie": "^4.4.7"
   },
   "devDependencies": {
