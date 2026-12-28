@@ -1,9 +1,17 @@
+import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
+import { AI_SETTINGS_STORAGE_KEY } from '../src/ai/settings-store';
 import {
   createBackgroundMessageListener,
   isExtensionPageSender,
 } from '../src/background/message-router';
-import { createSessionStore } from '../src/shared/db';
+import type {
+  TabGroupLike,
+  TabLike,
+  TabsOrchestratorApi,
+} from '../src/background/tab-group-orchestrator';
+import { TrailEngine } from '../src/background/trail-engine';
+import { TermTrailDb, createSessionStore } from '../src/shared/db';
 
 function createMemoryStore() {
   const map = new Map<string, unknown>();
@@ -241,6 +249,219 @@ describe('Background message contract', () => {
         expect(keepOpen).toBe(false);
       });
       expect(resp.ok).toBe(false);
+    }
+  });
+
+  it('appends search suffix on TERM_SEARCH_OPEN without polluting trail title, respects empty suffix, skips direct_ref, and supports Side Panel PDF senders', async () => {
+    const origChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        id: 'own-ext-id',
+        getURL: (p: string) => `chrome-extension://own-ext-id/${p}`,
+      },
+      storage: {
+        local: {
+          get: vi.fn().mockResolvedValue({
+            [AI_SETTINGS_STORAGE_KEY]: {
+              fastSlot: { provider: 'wiki_mdn', model: 'wiki-mdn' },
+              deepSlot: { provider: 'wiki_mdn', model: 'wiki-mdn' },
+              explanationDepth: 'plain',
+              showPromptPreview: false,
+            },
+          }),
+        },
+      },
+    };
+
+    const db = new TermTrailDb(`bg-msg-search-${Math.random()}`);
+    await db.open();
+    try {
+      const sessionStore = createMemoryStore();
+      let nextTabId = 20;
+      let nextGroupId = 200;
+      const tabs = new Map<number, TabLike>([
+        [
+          1,
+          {
+            id: 1,
+            windowId: 5,
+            index: 0,
+            groupId: -1,
+            url: 'https://example.com/article',
+            title: 'Example Article',
+          },
+        ],
+      ]);
+      const groups = new Map<number, TabGroupLike>();
+      const searchCalls: Array<{ text: string; tabId: number }> = [];
+
+      const tabsApi: TabsOrchestratorApi = {
+        async createTab(options) {
+          const id = nextTabId++;
+          const tab: TabLike = {
+            id,
+            windowId: options.windowId ?? 5,
+            index: options.index ?? tabs.size,
+            groupId: -1,
+            url: options.url,
+            title: options.url,
+          };
+          tabs.set(id, tab);
+          return tab;
+        },
+        async getTab(tabId) {
+          const tab = tabs.get(tabId);
+          if (!tab) throw new Error(`Tab ${tabId} not found`);
+          return tab;
+        },
+        async updateTab(tabId) {
+          return tabs.get(tabId);
+        },
+        async queryTabs() {
+          return [tabs.get(1)!];
+        },
+        async groupTabs(options) {
+          const groupId = options.groupId ?? nextGroupId++;
+          if (!groups.has(groupId)) {
+            groups.set(groupId, { id: groupId, windowId: 5, color: 'blue' });
+          }
+          const ids = Array.isArray(options.tabIds) ? options.tabIds : [options.tabIds];
+          for (const id of ids) {
+            const tab = tabs.get(id);
+            if (tab) tab.groupId = groupId;
+          }
+          return groupId;
+        },
+        async getTabGroup(groupId) {
+          const group = groups.get(groupId);
+          if (!group) throw new Error(`Group ${groupId} not found`);
+          return group;
+        },
+        async updateTabGroup(groupId, options) {
+          const group = groups.get(groupId);
+          if (!group) throw new Error(`Group ${groupId} not found`);
+          if (options.title !== undefined) group.title = options.title;
+          if (options.color !== undefined) group.color = options.color;
+          return group;
+        },
+        async focusWindow() {},
+        async searchQuery(options) {
+          searchCalls.push(options);
+        },
+        async sleep() {},
+      };
+
+      const engine = new TrailEngine({
+        db,
+        sessionStore,
+        api: tabsApi,
+        broadcastToPanels: () => {},
+      });
+
+      const sendOpen = (
+        listener: ReturnType<typeof createBackgroundMessageListener>,
+        msg: Record<string, unknown>,
+        sender: chrome.runtime.MessageSender
+      ) =>
+        new Promise<{ ok: boolean; tabId?: number; error?: string }>((resolve) => {
+          listener(msg, sender, (resp) => resolve(resp as never));
+        });
+
+      const contentSender = {
+        id: 'own-ext-id',
+        tab: { id: 1, windowId: 5, index: 0, groupId: -1, url: 'https://example.com/article', title: 'Example Article' },
+      } as chrome.runtime.MessageSender;
+
+      // 1. Default suffix ('什么意思') applies to searchQuery, not trail/group title.
+      const defaultListener = createBackgroundMessageListener({
+        sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+        sessionStore,
+        readDbCounts: vi.fn(),
+        db,
+        tabsApi,
+        engine,
+      });
+      const r1 = await sendOpen(
+        defaultListener,
+        {
+          type: 'TERM_SEARCH_OPEN',
+          term: 'PagedAttention',
+          contextSnippet: 'PagedAttention manages KV Cache.',
+          sourceUrl: 'https://example.com/article',
+          sourceTitle: 'Example Article',
+          mode: 'search',
+        },
+        contentSender
+      );
+      expect(r1.ok).toBe(true);
+      expect(searchCalls[0]?.text).toBe('PagedAttention 什么意思');
+      const trails = await db.trails.toArray();
+      expect(trails[0]?.title).toBe('PagedAttention');
+      expect(groups.get(trails[0]!.activeGroupId!)?.title).toBe('PagedAttention');
+
+      // 2. Empty suffix disables suffix cleanly.
+      const emptySuffixListener = createBackgroundMessageListener({
+        sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+        sessionStore,
+        readDbCounts: vi.fn(),
+        db,
+        tabsApi,
+        engine,
+        getSearchSuffix: async () => '',
+      });
+      const r2 = await sendOpen(
+        emptySuffixListener,
+        {
+          type: 'TERM_SEARCH_OPEN',
+          term: 'KV Cache',
+          contextSnippet: 'KV Cache stores attention keys.',
+          sourceUrl: 'https://example.com/article',
+          sourceTitle: 'Example Article',
+          mode: 'search',
+        },
+        contentSender
+      );
+      expect(r2.ok).toBe(true);
+      expect(searchCalls[1]?.text).toBe('KV Cache');
+
+      // 3. direct_ref does NOT invoke searchQuery or append suffix.
+      const r3 = await sendOpen(
+        defaultListener,
+        {
+          type: 'TERM_SEARCH_OPEN',
+          term: 'Defuddle',
+          contextSnippet: 'Defuddle extracts readable text.',
+          sourceUrl: 'https://example.com/article',
+          sourceTitle: 'Example Article',
+          mode: 'direct_ref',
+          targetUrl: 'https://en.wikipedia.org/wiki/Defuddle',
+        },
+        contentSender
+      );
+      expect(r3.ok).toBe(true);
+      expect(searchCalls).toHaveLength(2);
+
+      // 4. Side Panel extension page sender (!sender.tab) resolves active tab via queryTabs.
+      const r4 = await sendOpen(
+        defaultListener,
+        {
+          type: 'TERM_SEARCH_OPEN',
+          term: 'SpeculativeDecoding',
+          contextSnippet: 'PDF excerpt.',
+          sourceUrl: 'https://example.com/paper.pdf',
+          sourceTitle: 'Paper PDF',
+          mode: 'search',
+          windowId: 5,
+        },
+        { id: 'own-ext-id' } as chrome.runtime.MessageSender
+      );
+      expect(r4.ok).toBe(true);
+      expect(searchCalls).toHaveLength(3);
+      expect(searchCalls[2]?.text).toBe('SpeculativeDecoding 什么意思');
+    } finally {
+      db.close();
+      await db.delete();
+      (globalThis as { chrome?: unknown }).chrome = origChrome;
     }
   });
 });

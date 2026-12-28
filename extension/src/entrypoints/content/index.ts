@@ -3,7 +3,10 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 import { selectSiteAdapter } from '../../adapters/registry';
 import { createTermCardController } from '../../content/term-card-ui';
-import { SETTINGS_KEY_HOVER } from '../../shared/constants';
+import {
+  SETTINGS_KEY_HOVER,
+  SETTINGS_KEY_SELECTION_POPUP,
+} from '../../shared/constants';
 import {
   TERM_HIGHLIGHT_BLINDSPOT_NAME,
   TERM_HIGHLIGHT_NAME,
@@ -11,6 +14,7 @@ import {
   injectHighlightStyles,
   removeHighlightStyles,
 } from '../../shared/highlight-style';
+import { shouldOpenSelectionCard } from '../../shared/interaction-prefs';
 import type {
   AnchorIdentity,
   ExplanationDepth,
@@ -59,6 +63,8 @@ export default defineContentScript({
   async main(ctx) {
     let highlightEnabled = true;
     let hoverPreview = false;
+    let selectionPopup = false;
+    let altHeldAtPointerDown = false;
     let defaultDepth: ExplanationDepth = 'plain';
     let showPromptPreview = false;
     let lastObservedUrl = location.href;
@@ -77,10 +83,15 @@ export default defineContentScript({
     let lookupCountsByTerm: Record<string, number> = {};
 
     try {
-      const stored = await chrome.storage.local.get(SETTINGS_KEY_HOVER);
+      const stored = await chrome.storage.local.get([
+        SETTINGS_KEY_HOVER,
+        SETTINGS_KEY_SELECTION_POPUP,
+      ]);
       hoverPreview = Boolean(stored[SETTINGS_KEY_HOVER]);
+      selectionPopup = Boolean(stored[SETTINGS_KEY_SELECTION_POPUP]);
     } catch {
       hoverPreview = false;
+      selectionPopup = false;
     }
 
     const loadPublicPrefs = async (): Promise<void> => {
@@ -467,7 +478,12 @@ export default defineContentScript({
       });
     };
 
+    const resetAltPointerState = (): void => {
+      altHeldAtPointerDown = false;
+    };
+
     const onPointerDownCapture = (e: PointerEvent): void => {
+      altHeldAtPointerDown = e.button === 0 && e.altKey && !isEventInsideCard(e);
       if (e.button !== 0 || isEventInsideCard(e) || !highlightEnabled) return;
       if (!adapter?.shouldInterceptClick(e)) return;
       if (hitTestTermRanges(e.clientX, e.clientY, matches)) {
@@ -526,7 +542,9 @@ export default defineContentScript({
     };
 
     const onMouseUp = (e: MouseEvent): void => {
-      if (isEventInsideCard(e)) return;
+      const altTriggered = e.altKey || altHeldAtPointerDown;
+      altHeldAtPointerDown = false;
+      if (e.button !== 0 || isEventInsideCard(e)) return;
       const target = e.target as Element | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
         return;
@@ -534,10 +552,13 @@ export default defineContentScript({
       const selection = window.getSelection();
       const text = selection?.toString().trim() ?? '';
       if (
-        text.length < 2 ||
-        text.length > 24 ||
         !selection ||
-        selection.rangeCount === 0
+        selection.rangeCount === 0 ||
+        !shouldOpenSelectionCard({
+          selectionPopupEnabled: selectionPopup,
+          altKey: altTriggered,
+          selectedText: text,
+        })
       ) {
         return;
       }
@@ -616,6 +637,9 @@ export default defineContentScript({
             hoverTimer = null;
           }
         }
+        if (typeof msg.selectionPopup === 'boolean') {
+          selectionPopup = msg.selectionPopup;
+        }
         if (msg.publicAiPrefs) {
           defaultDepth = msg.publicAiPrefs.explanationDepth;
           showPromptPreview = msg.publicAiPrefs.showPromptPreview;
@@ -624,11 +648,13 @@ export default defineContentScript({
     };
 
     document.addEventListener('pointerdown', onPointerDownCapture, true);
+    document.addEventListener('pointercancel', resetAltPointerState, true);
     document.addEventListener('click', onClickCapture, true);
     document.addEventListener('auxclick', onAuxClickCapture, true);
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', resetAltPointerState);
     window.navigation?.addEventListener('navigatesuccess', onNavigateSuccess);
     chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
@@ -638,11 +664,13 @@ export default defineContentScript({
       stopObserver?.();
       adapter?.dispose();
       document.removeEventListener('pointerdown', onPointerDownCapture, true);
+      document.removeEventListener('pointercancel', resetAltPointerState, true);
       document.removeEventListener('click', onClickCapture, true);
       document.removeEventListener('auxclick', onAuxClickCapture, true);
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('pointermove', onPointerMove);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', resetAltPointerState);
       window.navigation?.removeEventListener('navigatesuccess', onNavigateSuccess);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       cardUi.hide();

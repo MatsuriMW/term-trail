@@ -248,6 +248,7 @@ export type ContentToSwMessage =
       targetUrl?: string;
       anchorScopeId?: string;
       isMultiTopicFeed?: boolean;
+      windowId?: number;
     }
   | {
       type: 'LINK_CLICK_INTENT';
@@ -414,6 +415,7 @@ export type SwToContentMessage =
   | {
       type: 'SETTINGS_UPDATED';
       hoverPreview?: boolean;
+      selectionPopup?: boolean;
       publicAiPrefs?: PublicAiPreferences;
     };
 

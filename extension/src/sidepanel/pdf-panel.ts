@@ -22,7 +22,7 @@ export interface PdfPanelRefs {
   lookupSearchBtnEl: HTMLButtonElement;
   previewEl: HTMLDetailsElement;
   previewPreEl: HTMLPreElement;
-  getActiveTab: () => { url: string; title: string };
+  getActiveTab: () => { url: string; title: string; windowId?: number };
   showToast: (text: string) => void;
 }
 
@@ -198,6 +198,7 @@ export function createPdfPanelController(refs: PdfPanelRefs) {
         sourceUrl: activePdfTabInfo.url,
         sourceTitle: activePdfTabInfo.title || 'PDF 文档',
         mode: 'search',
+        windowId: refs.getActiveTab().windowId,
       });
     });
   };

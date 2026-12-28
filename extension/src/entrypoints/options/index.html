@@ -111,7 +111,7 @@
       </section>
 
       <section class="card" aria-labelledby="prefs-heading">
-        <h2 id="prefs-heading" class="card-title">解释偏好与上下文透明</h2>
+        <h2 id="prefs-heading" class="card-title">解释与交互偏好</h2>
         <div class="pref-row">
           <div>
             <strong class="pref-title">默认解释档位</strong>
@@ -121,6 +121,20 @@
             <option value="plain">通俗</option>
             <option value="technical">专业</option>
           </select>
+        </div>
+        <div class="pref-row">
+          <div>
+            <strong class="pref-title">划词自动弹出术语卡</strong>
+            <p class="pref-desc">默认关闭防误触。关闭时普通划词不弹窗，按住 Option/Alt 划选 2–24 字仍可临时呼出；与侧栏底部「划词」开关实时同步。</p>
+          </div>
+          <input id="selection-popup-toggle" type="checkbox" class="checkbox" />
+        </div>
+        <div class="pref-row">
+          <div>
+            <strong class="pref-title">组内搜索深挖后置词</strong>
+            <p class="pref-desc">点击「组内搜索深挖」时追加到检索词末尾（默认「什么意思」，便于转为中文提问）；留空即按原词搜索，不改变 Tab Group 标题。</p>
+          </div>
+          <input id="search-query-suffix" type="text" class="input input-suffix" maxlength="32" placeholder="留空则按原词搜索" />
         </div>
         <div class="pref-row">
           <div>
