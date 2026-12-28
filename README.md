@@ -1,11 +1,11 @@
 # Term Trail
 
-Wiseone-style term lookup, deterministic Chrome Tab Groups, and cross-site thought-trail Side Panel extension (Manifest V3).
+Contextual term lookup, deterministic Chrome Tab Groups, and cross-site thought-trail Side Panel extension (Manifest V3).
 
 ## Layout
 
-- `docs/technical-spec.md`: architecture specification (v2.1, synced with modular refactor & Nano fix)
-- `docs/privacy-policy.md`: Chrome Web Store privacy policy
+- `docs/technical-spec.md`: architecture specification (v2.2, synced with modular refactor, Nano fix & CWS 0.1.0 submission baseline)
+- `docs/privacy-policy.md`: Chrome Web Store privacy policy (live at https://matsuri.site/legal/term-trail-privacy/)
 - `docs/prototype/`: zero-dependency interactive design prototype
 - `extension/`: WXT + TypeScript + Defuddle + Dexie.js + local `pdfjs-dist` Chrome extension
 - `scripts/verify-loop.mjs`: zero-dependency diff-routed verification runner (`verify-loop-ops` v3 contract)

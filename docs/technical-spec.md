@@ -1,6 +1,6 @@
 # 术语探索思维链 Chrome 插件（Term Trail）落地技术方案
 
-> 版本：v2.0 · 2026-12-28（M0–M5 全量实现与 Chrome 159 实测对齐版）
+> 版本：v2.2 · 2026-12-28（M0–M5 全量落地、架构收口与 Chrome Web Store 0.1.0 提审基线版）
 > 环境基线：本机实测 `Google Chrome 159.0.8154.113`（macOS）· `Node v24.12.0` · `WXT 0.21.5` · `TypeScript 5.9.3` · `pdfjs-dist 5.4.624`
 > 目标：把 **Wiseone 式术语预标与信源**、**X (Twitter) 深度适配**、**BYOK 隐私直连与思维链增强 AI**、**Chrome 原生 Tab Groups 自动成组**、**PDF 本地文本层**、**认知盲区资产** 与 **跨网站浏览思维链（Side Panel）** 打通为一条完整可验证的 Manifest V3 工程方案。
 
@@ -63,7 +63,13 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
   "name": "Term Trail — 术语查词与思维链",
   "version": "0.1.0",
   "minimum_chrome_version": "142",
-  "description": "Wiseone 式术语点查、搜索自动成组与跨网站浏览思维链记录。",
+  "description": "在网页阅读中轻点术语即得语境释义，自动用 Tab Groups 组织深挖路径并在侧栏沉淀跨站思维链。",
+  "icons": {
+    "16": "icon/16.png",
+    "32": "icon/32.png",
+    "48": "icon/48.png",
+    "128": "icon/128.png"
+  },
   "permissions": [
     "tabs",
     "tabGroups",
@@ -93,7 +99,13 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "打开思维链侧栏"
+    "default_title": "打开思维链侧栏",
+    "default_icon": {
+      "16": "icon/16.png",
+      "32": "icon/32.png",
+      "48": "icon/48.png",
+      "128": "icon/128.png"
+    }
   },
   "content_scripts": [
     {
@@ -126,11 +138,11 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
 ### 默认隐私与安全边界
 - **最小静态权限**：`host_permissions` 仅静态声明免 Key 只读百科源（Wikipedia / MDN）；`content_scripts.matches` 仅负责在 `http(s)` 页面被动注入脚本，不赋予 Service Worker 任意跨域 `fetch` 权限。所有 BYOK 云端/自定义网关及需要跨域拉流的 PDF，一律通过 `optional_host_permissions` 在用户点击手势里按单域动态授权。
 - **本地 PDF Worker（零 CDN）**：`wxt.config.ts` 通过 `build:publicAssets` hook 将 `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` 原样打包至扩展根目录 `pdf.worker.min.mjs`（严禁 CDN，严守 `script-src 'self'; object-src 'self';`）；由 `tests/manifest-guard.test.ts` 与 `scripts/audit-release-zip.mjs` 双重机检。
-- **默认排除域**：邮箱、密码管理器、网银/支付、内网地址及用户自定义黑名单不注入正文扫描，也不上传任何内容到外部接口。
+- **默认排除域与后台落库拦截**：邮箱、密码管理器、网银/支付、内网地址及用户自定义黑名单不注入正文扫描，也不上传任何内容到外部接口。Background 侧同步经 `src/shared/privacy.ts` 的 `isExcludedTrailUrl()` 拦截敏感/内部 URL 落库，仅通过 `parsed.pathname.toLowerCase().endsWith('.pdf')` 显式放行本地 `file:///*.pdf` 以便侧栏解析。
 - **最小上下文传输**：调用端侧或 BYOK LLM 释义时，仅发送「术语 + 所在段落前后 1–2 句（≤ 200 字）」，不发送整页全文或表单输入。
 - **全本地存储**：思维链图谱仅保存于本地 IndexedDB（6 张表），无云端账号依赖；提供一键导出 Markdown 与复习卡草稿。
 - **BYOK API Key 隔离红线**：用户填写的 OpenAI / Anthropic / Gemini / 兼容网关 API Key **仅存 `chrome.storage.local`**（严禁存入 `localStorage`），**绝不暴露给 Content Script**；一切外部 LLM 请求一律由 Background Service Worker 发起并仅通过消息/Port 返回结果。
-- **隐私政策与发布包审计**：完整对外声明见 `docs/privacy-policy.md`；每次 `npm run verify:full` 自动执行 `wxt zip` 与纯 Node `scripts/audit-release-zip.mjs`（校验零 `rem`、零 CDN、零 `.map`/`.env`、零个人路径、零 Content Script 敏感串）。
+- **隐私政策与发布包审计**：仓库说明见 `docs/privacy-policy.md`，线上公开 HTTPS 隐私政策已部署于 `https://matsuri.site/legal/term-trail-privacy/`；每次 `npm run verify:full` 自动执行 `wxt zip` 与纯 Node `scripts/audit-release-zip.mjs`（校验零 `rem`、零 CDN、零 `.map`/`.env`、零个人路径、零 Content Script 敏感串，并校验 `128px` 商店图标）。
 
 ---
 
@@ -172,15 +184,17 @@ flowchart LR
 
 ### Typed Message & Port Contract（已落地核心协议）
 
-- **单次请求（`chrome.runtime.sendMessage`）**：
+- **单次请求（`chrome.runtime.sendMessage`）与发送方守卫**：
   - Content Script → SW：`TERM_LOOKUP_REQUEST`、`TERM_NOTE_SAVE`（含 `selector` / `engine` / `sources`）、`PAGE_SAVED_LOOKUPS_REQUEST`、`PAGE_SUMMARY_REPORT`、`TERM_SEARCH_OPEN`、`LINK_CLICK_INTENT`、`MASTERY_GET_SNAPSHOT`、`TERM_MASTERY_SET`、`OPEN_SIDE_PANEL`（SW 零 `await` 同步调 `chrome.sidePanel.open({ windowId })`）。
   - Side Panel → SW：`PANEL_FOCUS_OR_RESTORE_NODE`（带 `windowId`）、`PANEL_ADD_TAKEAWAY`、`PANEL_RENAME_TRAIL`、`PANEL_TOGGLE_HIGHLIGHTS`（带 `windowId`）、`TERM_MASTERY_SET`、`PDF_FETCH_BYTES`（校验 `optional_host_permissions` 后 `credentials: 'include'` 返回 base64，25 MB 上限）、`PANEL_STORE_PAGE_SUMMARY`。
   - Options → SW：`AI_TEST_CONNECTION`、`AI_GET_PUBLIC_PREFS`。
+  - 诊断通道（规范命名）：`DIAG_SESSION_GET`、`DIAG_SESSION_UPSERT`、`DIAG_DB_COUNTS`（由原 `M0_*` 统一收口重命名）。
+  - 扩展页权限守卫：`isExtensionPageSender()`（`src/background/message-router.ts`）先校验 `sender.id === chrome.runtime.id` 再检查 `!sender.tab`，若存在 `sender.tab`（如在浏览器标签页中直接打开的 `options.html` / `sidepanel.html`），则额外校验 `sender.url` 以 `chrome.runtime.getURL('')` 开头，既兼容标签页托管扩展页又拒绝宿主网页与跨扩展伪造调用。
   - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`。
 - **长连接流式通道（`chrome.runtime.Port`）**：
-  - `term-stream`：悬浮卡术语解释流式分片（支持 `AbortController` 断线取消）。
-  - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答）。
-  - `nano-window-bridge`：SW 将 `NANO_BRIDGE_PROMPT` 与 `NANO_BRIDGE_SUMMARIZE` 桥接至 Side Panel 长生命周期 Window 上下文中的热 `LanguageModel` / `Summarizer` Session。
+  - `term-stream`：悬浮卡术语解释流式分片（供 Content Script 接入，支持 `AbortController` 断线取消；当前仅读取 `port.sender?.tab?.id` 解析思维链上下文，未在接入侧校验 `sender.id`）。
+  - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答），接入时经 `rejectNonExtensionPort()`（基于 `isExtensionPageSender()`）拦截非扩展页面。
+  - `nano-window-bridge`：SW 将 `NANO_BRIDGE_PROMPT` 与 `NANO_BRIDGE_SUMMARIZE` 桥接至 Side Panel 长生命周期 Window 上下文中的热 `LanguageModel` / `Summarizer` Session，接入时经 `rejectNonExtensionPort()` 校验扩展页身份。
 
 ```ts
 export type StreamPortEvent =
@@ -484,10 +498,10 @@ export async function openTermSearchInGroup(params: {
 
 #### 引擎优先级、执行域分层与 Chrome Built-in AI 规范
 - **端侧 AI 执行域分层**（避开 MV3 Service Worker 30 秒休眠杀掉热模型 Session）：
-  - **优先**：在 **Side Panel（长生命周期 Window 上下文）** 中持有 `LanguageModel` / `Summarizer` 热 Session，兼顾合法 user gesture 触发 `"downloadable"` 首次模型下载与 `downloadprogress` 进度展示；
-  - **兜底**：当 Side Panel 关闭且用户在页内原地查词时，回退至单次按需创建或轻量 **Offscreen Document** 代理（M3 按需增补 `"offscreen"` 权限）；
+  - **优先**：在 **Side Panel（长生命周期 Window 上下文）** 中持有 `LanguageModel` / `Summarizer` 热 Session，兼顾合法 user gesture 触发 `"downloadable"` 首次模型下载与 `downloadprogress` 进度展示；`Summarizer` 已独立拆分至 `src/ai/providers/builtin-summarizer.ts`，与 `builtin-nano.ts` 解耦。
+  - **兜底**：当 Side Panel 关闭且用户在页内原地查词时，回退至单次按需创建 / Wiki-MDN / BYOK 槽位（为保持权限最小化，Manifest **刻意未声明 `"offscreen"` 权限**）。
   - **BYOK 云端 `fetch()`**：继续统一留在 **Service Worker** 中执行，确保 API Key 不进入 Content Script。
-- **L1（免费默认）Chrome Built-in AI（`LanguageModel` / `Summarizer`）**：零 API 费用、原文不出本机。调用 `LanguageModel.create()` 时传 Chrome 148+ 支持的结构化 JSON Schema；检测到 `availability() === 'downloadable'` 时，绝不在 Service Worker 静默调用 `create()`，而是在 Side Panel 顶部放轻提示条由用户点击触发下载。
+- **L1（免费默认）Chrome Built-in AI（`LanguageModel` / `Summarizer`）**：零 API 费用、原文不出本机。Chrome 159 实测 `LanguageModel` 允许的语言白名单为 `[de, en, es, fr, ja]`（传入 `'zh'` 抛 `NotSupportedError`，省略 `expectedOutputs` 产生警告），因此统一定义 `NANO_LANGUAGE_OPTIONS = { expectedOutputs: [{ type: 'text', languages: ['en'] }] }`（提示词仍要求简明中文输出），遇到 `NotSupportedError` 时回退至裸 `create()`。检测到 `availability() === 'downloadable'` 时，绝不在 Service Worker 静默调用 `create()`，而是在 Side Panel 顶部放轻提示条由用户点击触发下载，并通过 `formatNanoDownloadError()` 透出真实错误诊断。
 - **L2（免 Key 兜底）Wikipedia / MDN 公开摘要 API**：仅对标准名词发起只读 REST 请求，本地缓存 7 天。
 - **L3（可选强增强）BYOK 直连（无中转服务器）**：支持 OpenAI / Anthropic / Gemini / OpenRouter / DeepSeek / 本地 Ollama / 任意 OpenAI 兼容网关。
 
@@ -591,6 +605,10 @@ Content Script 优先监听 Chrome 102+ 原生 **`window.navigation` 的 `naviga
 | 多窗口同时浏览导致停留时长双算 | 切换 Window B 标签页时误 flush 了 legacy `activeFocus`（属于 Window A） | `SessionHotState.activeFocusByWindow` 按 `windowId` 分槽隔离，`flushActiveFocusDwell` 仅清理匹配窗口的聚焦记录 |
 | Node 单测环境导入 `pdfjs-dist` 报 `DOMMatrix is not defined` | 主构建在模块求值期访问浏览器 `DOMMatrix` | `src/adapters/pdf.ts` 改为函数内动态 `import('pdfjs-dist')`（兼顾侧栏首屏懒加载），Node 单测注入 `pdfjs-dist/legacy/build/pdf.mjs` |
 | Linux CI 无 `unzip` 导致 ZIP 审计失效风险 | 依赖宿主机外部命令 | `scripts/audit-release-zip.mjs` 改用纯 Node 中央目录解析 + `zlib.inflateRawSync` |
+| Chrome 159 `LanguageModel` 传 `'zh'` 抛 `NotSupportedError`，省略 `expectedOutputs` 报警告 | 端侧模型语言白名单仅为 `[de, en, es, fr, ja]` | `builtin-nano.ts` 固定 `NANO_LANGUAGE_OPTIONS`（`expectedOutputs: [{ type: 'text', languages: ['en'] }]`）并带 `NotSupportedError` 裸 `create()` 回退；`nano-bridge.ts` 经 `formatNanoDownloadError()` 透出真实错误（Chrome 159 实测显示 `Gemini Nano 下载 1%`） |
+| 浏览器标签页直接打开 `options.html` / `sidepanel.html` 时消息被误拒 | 标签页托管扩展页的 `sender.tab` 非空，旧 `if (sender.tab)` 判断会误拦 | `isExtensionPageSender()` 先校验 `sender.id === chrome.runtime.id`，再放行 `!sender.tab` 或 `sender.url` 匹配 `chrome.runtime.getURL('')` 前缀的扩展页 |
+| 后台导航监听可能记录默认排除域或敏感站点节点 | 排除规则仅在 Content Script 注入层声明，SW 侧未对称拦截 | `src/shared/privacy.ts` 新增 `isExcludedTrailUrl()` 并接入 `background.ts` / `trail-engine.ts`，仅通过 `parsed.pathname.toLowerCase().endsWith('.pdf')` 放行本地 PDF |
+| Chrome Web Store 审核对商标词与商店图标有硬约束 | 旧 `manifest.description` 含 `Wiseone 式` 且缺少 `16/32/48/128` 图标 | 改为去商标中文描述并补齐 `extension/public/icon/{16,32,48,128}.png`，纳入 `manifest-guard.test.ts` 与 `audit-release-zip.mjs` 自动化守卫 |
 
 ---
 
@@ -603,8 +621,8 @@ term-trail/
 ├── .agents/skills/verify/SKILL.md   # 统一验证入口说明
 ├── .github/workflows/ci.yml         # Private 仓 GCP self-hosted runner CI + gitleaks
 ├── docs/
-│   ├── technical-spec.md            # 本文档（v2.1 模块化拆分与隐私加固版）
-│   ├── privacy-policy.md            # Chrome Web Store 隐私说明
+│   ├── technical-spec.md            # 本文档（v2.2 M0–M5 全量落地与 CWS 0.1.0 提审基线版）
+│   ├── privacy-policy.md            # Chrome Web Store 隐私说明（线上同步 matsuri.site）
 │   └── prototype/                   # 零依赖可交互设计原型
 ├── scripts/
 │   ├── verify-loop.mjs              # 零依赖 diff 路由验证器（verify-loop-ops v3 契约）
@@ -615,6 +633,8 @@ term-trail/
 └── extension/
     ├── wxt.config.ts                # MV3 清单、最小权限与 build:publicAssets 本地 pdf.worker.min.mjs
     ├── package.json                 # wxt 0.21.5, defuddle, dexie, pdfjs-dist 5.4.624, vitest, jsdom
+    ├── public/
+    │   └── icon/{16,32,48,128}.png  # 象限 A 暖纸岩蓝三节点图标（CWS & 工具栏）
     ├── src/
     │   ├── entrypoints/             # WXT 薄入口（仅挂载真实入口，防止误扫产生多余页面）
     │   │   ├── background.ts        # SW 引导与 Chrome 事件接线
@@ -661,7 +681,7 @@ term-trail/
     │       ├── export-markdown.ts   # Mermaid 思维链 Markdown 导出
     │       ├── url-utils.ts         # URL 规范化、搜索页识别、短链识别
     │       └── privacy.ts           # 默认隐私排除域与后台 isExcludedTrailUrl
-    └── tests/                       # 16 个单测/fuzz/manifest 守卫套件
+    └── tests/                       # 17 个单测/fuzz/manifest 守卫套件
 
 ### 6.2 M0–M5 交付与验证总表（2026-12-28）
 
@@ -672,4 +692,19 @@ term-trail/
 | **M3** | PR #5 (`feat/ai-nano-byok-streaming-options`) | 已合并 | 双槽路由、7 天缓存、SSE 流式取消协议、扩展页校验、Gemini 复审 `approved` |
 | **M4** | PR #3 (`feat/dag-reanchor-deep-ai-pdf`) | 已合并 | 22 节点 DAG 零重叠、AI 收敛总结、Ask the Trail、`pdf.worker.min.mjs` 零 CSP 报错、25 MB 流式上限、动态回标重试 |
 | **M5 + 验证加固** | PR #4 (`feat/mastery-multiwindow-release-audit`) | 已合并 | `verify:full` 8/8 PASS（纯 Node `audit-release-zip.mjs`）、`e2e-chrome-smoke.mjs` 0 异常、`isExtensionPageSender`、`gitleaks` 0 leaks |
-| **Nano 修复与模块化拆分** | PR #6 (`fix/nano-download-privacy-and-structure`) | 进行中 | 修复 `expectedOutputs` 传入 `'zh'` 导致的 `NotSupportedError` 并透出真实诊断；拆分 `builtin-summarizer`、`slot-runner`/`deep-router`、`message-router`/`port-handlers`、`term-card-ui` 与 5 个 sidepanel 视图模块；接入 `isExcludedTrailUrl`、重命名 `DIAG_*`、迁移 `docs/prototype/` |
+| **Nano 修复与模块化拆分** | PR #6 (`fix/nano-download-privacy-and-structure`) | 已合并（`e429c8e`） | Gemini 复审 `approved`；修复 `expectedOutputs` 传入 `'zh'` 导致的 `NotSupportedError` 并透出真实诊断（真机 Chrome 159 实测 `Gemini Nano 下载 1%`）；拆分 `builtin-summarizer`、`slot-runner`/`deep-router`、`message-router`/`port-handlers`、`term-card-ui` 与 5 个 sidepanel 视图模块；接入 `isExcludedTrailUrl`、重命名 `DIAG_*`、迁移 `docs/prototype/` |
+| **CWS 图标与商店元数据** | PR #7 (`chore/cws-icons-and-store-metadata`) | 已合并（`b5b42e2`） | Gemini 复审 `approved`；补齐 `16/32/48/128` PNG 图标、替换去商标 `manifest.description`、`manifest-guard.test.ts` 与 `audit-release-zip.mjs` 接入图标校验，`verify:full` 8/8 PASS |
+
+### 6.3 Chrome Web Store 发布与提审记录（2026-12-28）
+
+| 字段 | 值 |
+| --- | --- |
+| **Item ID** | `lnpghfgeefnhdgkhoagdknjajifembbo` |
+| **Publisher** | `MatsuriMW`（non-trader，联系邮箱已验证） |
+| **发布包** | `0.1.0`（构建自 `main` `b5b42e2`，`term-trail-extension-0.1.0-chrome.zip`，`647 KB`） |
+| **分类 / 语言** | `Workflow & Planning` · `Chinese (China)` |
+| **分发范围与定价** | `Free of charge` · `Public` · `All regions` |
+| **隐私政策 URL** | `https://matsuri.site/legal/term-trail-privacy/`（`HTTP 200`） |
+| **商店视觉素材** | `128×128` PNG 图标、4 张 `1280×800` 24-bit RGB PNG 截图、`440×280` 24-bit RGB PNG 小推广图 |
+| **权限与数据声明** | 逐项填写 8 项权限说明；零开发者收集数据；3 项开发者政策声明全部勾选（当前表单无独立 Remote code 项） |
+| **提审状态** | **`Pending review`**（2026-12-28 已确认 Broad Host Permissions 提示并提交；因 `content_scripts.matches` 覆盖 `http(s)://*/*`，可能触发深度合规审校） |
