@@ -722,7 +722,7 @@ term-trail/
 | **规格基线同步（v2.2）** | PR #8 (`docs/sync-spec-v2-2-cws-release`) | 已合并（`ba81928`） | 同步技术规格 v2.2 与 CWS 0.1.0 提审记录，对齐 `term-stream` 端口校验描述 |
 | **划词防误触与后置检索词** | PR #9 (`feat/selection-toggle-and-search-suffix`) | 已合并（`fa699c2`） | 默认关闭划词弹窗（含 `Option/Alt` 临时呼出与双端同步开关）、默认后置词「什么意思」（自动去重、不污染组名）、抽离 `search-deep-dive.ts`；`verify:full` 8/8 + Chrome E2E 全绿 |
 | **右键顶级深挖菜单** | PR #11 (`feat/context-menu-deep-dive`) | 已合并（`3bbfd34`） | 新增 `contextMenus` 单条顶级项「组内深挖「%s」」、`GET_SELECTION_CONTEXT`（含 `!selection.isCollapsed` 防护）与 X/Twitter 锚点透传；`verify:full` 8/8 + Chrome E2E 全绿（`ctx-menu=ok, exceptions=0`） |
-| **开源公开基线与文档全量更新** | `chore/open-source-ci-and-docs` | 进行中 | CI 切换至 `ubuntu-latest`、中英双语 `README.md` / `README.zh-CN.md`、规格升级至 `v2.3` |
+| **开源公开基线与文档全量更新** | PR #12 (`chore/open-source-ci-and-docs`) | 待合并 | 仓库已公开（MIT）并解绑自托管 Runner；CI 切换至 `ubuntu-latest` 且跑绿、中英双语 `README.md` / `README.zh-CN.md`、规格升级至 `v2.3` |
 
 ### 6.3 Chrome Web Store 发布与提审记录（2026-12-28）
 
