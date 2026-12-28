@@ -192,9 +192,9 @@ flowchart LR
   - 扩展页权限守卫：`isExtensionPageSender()`（`src/background/message-router.ts`）先校验 `sender.id === chrome.runtime.id` 再检查 `!sender.tab`，若存在 `sender.tab`（如在浏览器标签页中直接打开的 `options.html` / `sidepanel.html`），则额外校验 `sender.url` 以 `chrome.runtime.getURL('')` 开头，既兼容标签页托管扩展页又拒绝宿主网页与跨扩展伪造调用。
   - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`。
 - **长连接流式通道（`chrome.runtime.Port`）**：
-  - `term-stream`：悬浮卡术语解释流式分片（支持 `AbortController` 断线取消，端口接入侧校验发送方来源）。
-  - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答），仅限 `isExtensionPageSender()` 校验通过的扩展页面接入。
-  - `nano-window-bridge`：SW 将 `NANO_BRIDGE_PROMPT` 与 `NANO_BRIDGE_SUMMARIZE` 桥接至 Side Panel 长生命周期 Window 上下文中的热 `LanguageModel` / `Summarizer` Session。
+  - `term-stream`：悬浮卡术语解释流式分片（供 Content Script 接入，支持 `AbortController` 断线取消；当前仅读取 `port.sender?.tab?.id` 解析思维链上下文，未在接入侧校验 `sender.id`）。
+  - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答），接入时经 `rejectNonExtensionPort()`（基于 `isExtensionPageSender()`）拦截非扩展页面。
+  - `nano-window-bridge`：SW 将 `NANO_BRIDGE_PROMPT` 与 `NANO_BRIDGE_SUMMARIZE` 桥接至 Side Panel 长生命周期 Window 上下文中的热 `LanguageModel` / `Summarizer` Session，接入时经 `rejectNonExtensionPort()` 校验扩展页身份。
 
 ```ts
 export type StreamPortEvent =
