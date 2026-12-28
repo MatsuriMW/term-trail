@@ -31,7 +31,14 @@ export default defineConfig({
     name: 'Term Trail — 术语查词与思维链',
     version: '0.1.0',
     minimum_chrome_version: '142',
-    description: 'Wiseone 式术语点查、搜索自动成组与跨网站浏览思维链记录。',
+    description:
+      '在网页阅读中轻点术语即得语境释义，自动用 Tab Groups 组织深挖路径并在侧栏沉淀跨站思维链。',
+    icons: {
+      16: 'icon/16.png',
+      32: 'icon/32.png',
+      48: 'icon/48.png',
+      128: 'icon/128.png',
+    },
     permissions: [
       'tabs',
       'tabGroups',
@@ -48,6 +55,12 @@ export default defineConfig({
     },
     action: {
       default_title: '打开思维链侧栏',
+      default_icon: {
+        16: 'icon/16.png',
+        32: 'icon/32.png',
+        48: 'icon/48.png',
+        128: 'icon/128.png',
+      },
     },
     commands: {
       'toggle-term-highlights': {

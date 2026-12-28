@@ -169,6 +169,10 @@ export function auditZipFile(zipPath) {
     ) {
       failures.push(`Unexpected CSP: ${JSON.stringify(manifest.content_security_policy)}`);
     }
+    const icon128 = manifest.icons?.['128'];
+    if (!icon128 || !entries.has(icon128)) {
+      failures.push(`Missing required 128px extension icon in zip: ${icon128 ?? '(unset)'}`);
+    }
   }
 
   for (const [name, data] of entries) {

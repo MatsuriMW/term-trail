@@ -20,12 +20,18 @@ describe('MV3 manifest & v1.3 red-line guards', () => {
       side_panel?: { default_path?: string };
       options_ui?: { page?: string; open_in_tab?: boolean };
       options_page?: string;
+      icons?: Record<string, string>;
       content_scripts?: Array<{ matches: string[]; exclude_matches?: string[] }>;
       commands?: Record<string, unknown>;
     };
 
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.minimum_chrome_version).toBe('142');
+    for (const sz of ['16', '32', '48', '128']) {
+      const iconRel = manifest.icons?.[sz];
+      expect(iconRel).toBeTruthy();
+      expect(existsSync(resolve(OUTPUT_DIR, iconRel!))).toBe(true);
+    }
     expect(manifest.host_permissions.sort()).toEqual([
       'https://*.wikipedia.org/*',
       'https://developer.mozilla.org/*',
