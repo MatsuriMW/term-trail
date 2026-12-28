@@ -609,9 +609,49 @@ export default defineContentScript({
       handleSpaNavigation(location.href);
     };
 
-    const onRuntimeMessage = (rawMsg: unknown): void => {
+    const onRuntimeMessage = (
+      rawMsg: unknown,
+      _sender: chrome.runtime.MessageSender,
+      sendResponse: (response?: unknown) => void
+    ): void => {
       const msg = rawMsg as SwToContentMessage | undefined;
       if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'GET_SELECTION_CONTEXT') {
+        const selection = window.getSelection();
+        if (selection && selection.rangeCount > 0) {
+          const range = selection.getRangeAt(0).cloneRange();
+          const contextSnippet = adapter
+            ? adapter.extractRichContext(range)
+            : extractSentenceContext(range, 200);
+          const anchor = resolveAnchorForRange(range);
+          sendResponse({
+            ok: true,
+            contextSnippet,
+            sourceUrl: anchor.canonicalUrl,
+            sourceTitle: anchor.title,
+            anchorScopeId: anchor.scopeId,
+            isMultiTopicFeed: anchor.isMultiTopicFeed,
+          });
+          return;
+        }
+        const anchor = adapter
+          ? adapter.resolveAnchorIdentity(document.body)
+          : {
+              canonicalUrl: location.href,
+              title: document.title || location.href,
+              scopeId: 'page',
+              isMultiTopicFeed: false,
+            };
+        sendResponse({
+          ok: true,
+          contextSnippet: '',
+          sourceUrl: anchor.canonicalUrl,
+          sourceTitle: anchor.title,
+          anchorScopeId: anchor.scopeId,
+          isMultiTopicFeed: anchor.isMultiTopicFeed,
+        });
+        return;
+      }
       if (msg.type === 'TOGGLE_HIGHLIGHTS') {
         highlightEnabled = !highlightEnabled;
         if (!highlightEnabled) {

@@ -4,6 +4,11 @@ import {
   testModelSlotConnection,
 } from '../ai/router';
 import { readAiSettings, toPublicAiPreferences } from '../ai/settings-store';
+import {
+  handleContextMenuDeepDive,
+  registerDeepDiveContextMenu,
+  requestTabSelectionContext,
+} from '../background/context-menu';
 import { createBackgroundMessageListener } from '../background/message-router';
 import { registerPortHandlers } from '../background/port-handlers';
 import { createChromeTabsOrchestratorApi } from '../background/tab-group-orchestrator';
@@ -41,6 +46,11 @@ export default defineBackground(() => {
 
   void db.open().catch(() => {});
 
+  const getSearchSuffix = async (): Promise<string> => {
+    const stored = await chrome.storage.local.get(SETTINGS_KEY_SEARCH_SUFFIX);
+    return normalizeSearchSuffix(stored[SETTINGS_KEY_SEARCH_SUFFIX]);
+  };
+
   const listener = createBackgroundMessageListener({
     sidePanelOpen: (options) => chrome.sidePanel.open(options),
     sessionStore,
@@ -50,10 +60,7 @@ export default defineBackground(() => {
     tabsApi,
     engine,
     getPublicAiPrefs: async () => toPublicAiPreferences(await readAiSettings()),
-    getSearchSuffix: async () => {
-      const stored = await chrome.storage.local.get(SETTINGS_KEY_SEARCH_SUFFIX);
-      return normalizeSearchSuffix(stored[SETTINGS_KEY_SEARCH_SUFFIX]);
-    },
+    getSearchSuffix,
     testSlotConnection: (slot) => testModelSlotConnection(slot),
     invokeWindowNano,
     lookupTerm: (params) =>
@@ -82,6 +89,46 @@ export default defineBackground(() => {
   });
 
   chrome.runtime.onMessage.addListener(listener);
+
+  chrome.runtime.onInstalled.addListener(() => {
+    if (chrome.contextMenus) {
+      registerDeepDiveContextMenu(chrome.contextMenus);
+    }
+  });
+
+  chrome.runtime.onStartup.addListener(() => {
+    if (chrome.contextMenus) {
+      registerDeepDiveContextMenu(chrome.contextMenus);
+    }
+  });
+
+  chrome.contextMenus?.onClicked.addListener((info, tab) => {
+    void handleContextMenuDeepDive(
+      {
+        db,
+        sessionStore,
+        tabsApi,
+        engine,
+        broadcastToPanels: broadcastMessage,
+        invokeWindowNano,
+        getSearchSuffix,
+        requestSelectionContext: requestTabSelectionContext,
+      },
+      info,
+      tab
+        ? {
+            id: tab.id,
+            windowId: tab.windowId,
+            index: tab.index,
+            groupId: tab.groupId,
+            pinned: tab.pinned,
+            url: tab.url,
+            title: tab.title,
+            favIconUrl: tab.favIconUrl,
+          }
+        : undefined
+    ).catch(() => {});
+  });
 
   void chrome.sidePanel
     .setPanelBehavior({ openPanelOnActionClick: true })

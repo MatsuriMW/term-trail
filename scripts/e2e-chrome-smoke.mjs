@@ -259,7 +259,24 @@ async function main() {
     await sp.send('Page.reload', { ignoreCache: true });
     await sleep(800);
 
-    // 4. DAG non-overlap + search filter + mastery view + convergence summary + Ask the Trail + default toggles
+    // 4. DAG non-overlap + search filter + mastery view + convergence summary + Ask the Trail + default toggles + contextMenus
+    const ctxMenuCheck = await sp.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const hasPerm = await chrome.permissions.contains({ permissions: ['contextMenus'] });
+        const updateErr = await new Promise((resolve) => {
+          chrome.contextMenus.update('term-trail-deep-dive', { title: '组内深挖「%s」' }, () => {
+            resolve(chrome.runtime.lastError ? chrome.runtime.lastError.message : null);
+          });
+        });
+        return { hasPerm, updateErr };
+      })()`,
+    });
+    if (!ctxMenuCheck.result.value.hasPerm || ctxMenuCheck.result.value.updateErr !== null) {
+      throw new Error(`Context menu registration check failed: ${JSON.stringify(ctxMenuCheck.result.value)}`);
+    }
+
     const spDefaults = await sp.send('Runtime.evaluate', {
       returnByValue: true,
       expression: `({
@@ -494,6 +511,28 @@ async function main() {
       throw new Error(`Selection popup Alt-hold check failed: ${JSON.stringify(selVal)}`);
     }
 
+    // 7. GET_SELECTION_CONTEXT round-trip while "PagedAttention" is selected on live article tab
+    const ctxResp = await sp.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const [tab] = await chrome.tabs.query({ url: '${articleUrl}*' });
+        if (!tab?.id) return { ok: false, error: 'article tab not found' };
+        return await chrome.tabs.sendMessage(tab.id, {
+          type: 'GET_SELECTION_CONTEXT',
+          selectionText: 'PagedAttention',
+        });
+      })()`,
+    });
+    const ctxVal = ctxResp.result.value;
+    if (
+      !ctxVal?.ok ||
+      !String(ctxVal.contextSnippet || '').includes('PagedAttention') ||
+      ctxVal.sourceUrl !== articleUrl
+    ) {
+      throw new Error(`GET_SELECTION_CONTEXT check failed: ${JSON.stringify(ctxVal)}`);
+    }
+
     const spErrs = sp.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     const artErrs = art.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     if (spErrs > 0 || artErrs > 0) {
@@ -504,7 +543,7 @@ async function main() {
     art.close();
     browser.close();
     console.log(
-      `PASS chrome-e2e (extId=${extId}, tables=6, dag=${uiCheck.result.value.nodeRects}/0-overlap, reanchor=ok, blindspot=ok, sel-alt=ok, suffix=ok, exceptions=0)`
+      `PASS chrome-e2e (extId=${extId}, tables=6, dag=${uiCheck.result.value.nodeRects}/0-overlap, reanchor=ok, blindspot=ok, sel-alt=ok, suffix=ok, ctx-menu=ok, exceptions=0)`
     );
   } finally {
     chrome.kill('SIGTERM');
