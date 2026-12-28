@@ -624,12 +624,19 @@ function ensureTrailChatPort(): chrome.runtime.Port {
         currentMarkdown += ev.delta;
         exportPreEl.textContent = currentMarkdown;
       } else if (ev.type === 'done') {
+        const replacedPartial =
+          Boolean(ev.fallbackReason) &&
+          Boolean(currentMarkdown) &&
+          Boolean(ev.fullText) &&
+          ev.fullText !== currentMarkdown;
         currentMarkdown = ev.fullText || currentMarkdown;
         exportPreEl.textContent = currentMarkdown;
         drawerMetaEl.hidden = false;
-        drawerMetaEl.textContent = ev.fallbackReason
-          ? `来源：${ev.engine ?? 'local'} · ${ev.fallbackReason}`
-          : `来源：${ev.engine ?? 'byok'} · 已生成收敛报告`;
+        drawerMetaEl.textContent = replacedPartial
+          ? `来源：${ev.engine ?? 'local'} · 流式中断，已替换为本地结果（${ev.fallbackReason}）`
+          : ev.fallbackReason
+            ? `来源：${ev.engine ?? 'local'} · ${ev.fallbackReason}`
+            : `来源：${ev.engine ?? 'byok'} · 已生成收敛报告`;
         activeSummaryReqId = null;
       } else if (ev.type === 'error') {
         drawerMetaEl.hidden = false;
@@ -645,14 +652,23 @@ function ensureTrailChatPort(): chrome.runtime.Port {
         activeAskReq.bubbleEl.textContent = activeAskReq.text;
         askMessagesEl.scrollTop = askMessagesEl.scrollHeight;
       } else if (ev.type === 'done') {
+        const replacedPartial =
+          Boolean(ev.fallbackReason) &&
+          Boolean(activeAskReq.text) &&
+          Boolean(ev.fullText) &&
+          ev.fullText !== activeAskReq.text;
         const answer = ev.fullText || activeAskReq.text || '（无回答内容）';
-        activeAskReq.bubbleEl.textContent = answer;
+        activeAskReq.bubbleEl.textContent = replacedPartial
+          ? `（流式中断，已替换为本地结果）\n${answer}`
+          : answer;
         askEngineHintEl.textContent =
           ev.engine === 'byok'
             ? 'BYOK'
             : ev.engine === 'gemini_nano'
               ? 'Nano'
-              : '本地检索';
+              : replacedPartial
+                ? '本地回退'
+                : '本地检索';
         const history = chatHistoryByTrail.get(activeAskReq.trailId) ?? [];
         history.push({ role: 'assistant', content: answer });
         chatHistoryByTrail.set(activeAskReq.trailId, history);

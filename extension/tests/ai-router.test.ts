@@ -255,4 +255,91 @@ describe('AI dual-slot router', () => {
     expect(askOffline.engine).toBe('wiki_mdn');
     expect(askOffline.fullText).toContain('[vLLM 博客]');
   });
+
+  it('aborts deep convergence and ask-trail without emitting offline fallback text', async () => {
+    const trail: ThoughtTrail = {
+      id: 't-abort',
+      title: 'Abort Test',
+      rootNodeId: 'n1',
+      color: 'blue',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const nodes: TrailNode[] = [
+      {
+        id: 'n1',
+        trailId: 't-abort',
+        url: 'https://example.com',
+        normalizedUrl: 'https://example.com',
+        title: 'Root',
+        dwellMs: 1000,
+        isSearchHub: false,
+        lookups: [],
+        keyTakeaways: [],
+        createdAt: 1,
+        lastActiveAt: 1,
+      },
+    ];
+    const sumController = new AbortController();
+    await expect(
+      generateTrailConvergenceReport(
+        { trail, nodes, edges: [], signal: sumController.signal },
+        {
+          db,
+          settings: makeSettings(),
+          invokeWindowNano: async () => {
+            sumController.abort();
+            return null;
+          },
+        }
+      )
+    ).rejects.toThrow(/Abort/i);
+
+    const askController = new AbortController();
+    await expect(
+      askTrailWithRouter(
+        { trail, nodes, edges: [], question: 'why?', signal: askController.signal },
+        {
+          db,
+          settings: makeSettings(),
+          invokeWindowNano: async () => {
+            askController.abort();
+            return null;
+          },
+        }
+      )
+    ).rejects.toThrow(/Abort/i);
+  });
+
+  it('aborts without falling back to Wiki/MDN or writing cache/usage when invokeWindowNano returns null after abort', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>();
+    const invokeWindowNano = vi.fn(async () => {
+      controller.abort();
+      return null;
+    });
+
+    await expect(
+      resolveTermWithRouter(
+        {
+          term: 'SpeculativeDecoding',
+          contextSnippet: 'Speculative decoding speeds up LLM inference.',
+          url: 'https://example.com/blog',
+          signal: controller.signal,
+        },
+        {
+          db,
+          settings: makeSettings(),
+          invokeWindowNano,
+          fetchImpl: fetchMock,
+          now: () => Date.UTC(2026, 11, 28),
+        }
+      )
+    ).rejects.toThrow(/Abort/i);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await db.termCache.count()).toBe(0);
+    expect(await db.usageStats.count()).toBe(0);
+  });
 });

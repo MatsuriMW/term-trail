@@ -1028,10 +1028,12 @@ export class TrailEngine {
     }
     if (!targetNode && params.url) {
       const normalized = normalizeUrl(params.url);
-      targetNode = await this.db.nodes
+      const candidates = await this.db.nodes
         .where('normalizedUrl')
         .equals(normalized)
-        .first();
+        .toArray();
+      candidates.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+      targetNode = candidates[0];
     }
     if (!targetNode) return false;
 

@@ -312,11 +312,11 @@ export function computeDagLayout(
       const fromL = layers.get(edge.fromNodeId);
       const toL = layers.get(edge.toNodeId);
       if (fromL === undefined || toL === undefined) continue;
-      if (fromL >= toL && toL <= fromL && fromL + 1 < maxLayer) {
+      if (fromL >= toL && fromL + 1 < maxLayer) {
         // Avoid pushing cycles endlessly by only relaxing when edge target isn't root.
         if (edge.toNodeId !== startId) {
           const parents = inById.get(edge.toNodeId) ?? [];
-          if (!parents.includes(edge.toNodeId) && fromL < maxLayer - 1) {
+          if (!parents.includes(edge.toNodeId)) {
             // Skip relaxation if toNodeId can reach fromNodeId (true cycle).
             const reachesBack = (() => {
               const seen = new Set<string>([edge.toNodeId]);

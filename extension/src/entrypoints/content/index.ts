@@ -21,6 +21,7 @@ import type {
   TermEngine,
   TermLookup,
   TermSource,
+  TermStreamCancelRequest,
   TermStreamRequest,
 } from '../../shared/models';
 import {
@@ -131,6 +132,8 @@ export default defineContentScript({
     let stopObserver: (() => void) | null = null;
     let matches: ScopedTermMatch[] = [];
     let savedNoteMatches: ScopedTermMatch[] = [];
+    let pendingSavedLookups: TermLookup[] = [];
+    let reanchorRetryTimer: number | null = null;
     let scannedLengthByBlock = new WeakMap<Element, number>();
     let streamPort: chrome.runtime.Port | null = null;
     let reportedSummaryUrls = new Set<string>();
@@ -246,6 +249,45 @@ export default defineContentScript({
       }
     };
 
+    const tryResolveSavedLookups = (lookups: TermLookup[]): TermLookup[] => {
+      const alreadyIds = new Set(
+        savedNoteMatches.map((m) => m.savedLookup?.id).filter(Boolean)
+      );
+      const stillPending: TermLookup[] = [];
+      let added = false;
+      for (const lookup of lookups) {
+        if (!lookup.selector || alreadyIds.has(lookup.id)) continue;
+        const range = resolveTextQuoteSelector(lookup.selector, document.body);
+        if (!range || !range.startContainer.isConnected) {
+          stillPending.push(lookup);
+          continue;
+        }
+        savedNoteMatches.push({
+          term: lookup.term,
+          normalizedTerm: lookup.term.toLowerCase(),
+          range,
+          block: rangeAnchorElement(range),
+          scopeId: 'saved-note',
+          savedLookup: lookup,
+        });
+        alreadyIds.add(lookup.id);
+        added = true;
+      }
+      if (added) {
+        refreshHighlightRegistry();
+      }
+      return stillPending;
+    };
+
+    const scheduleReanchorRetry = (): void => {
+      if (pendingSavedLookups.length === 0 || reanchorRetryTimer !== null) return;
+      reanchorRetryTimer = window.setTimeout(() => {
+        reanchorRetryTimer = null;
+        if (pendingSavedLookups.length === 0) return;
+        pendingSavedLookups = tryResolveSavedLookups(pendingSavedLookups);
+      }, 400);
+    };
+
     const reanchorSavedLookups = async (): Promise<void> => {
       const targetUrl = location.href;
       try {
@@ -256,21 +298,8 @@ export default defineContentScript({
         if (location.href !== targetUrl || !resp?.ok || !Array.isArray(resp.lookups)) {
           return;
         }
-        const resolved: ScopedTermMatch[] = [];
-        for (const lookup of resp.lookups) {
-          if (!lookup.selector) continue;
-          const range = resolveTextQuoteSelector(lookup.selector, document.body);
-          if (!range || !range.startContainer.isConnected) continue;
-          resolved.push({
-            term: lookup.term,
-            normalizedTerm: lookup.term.toLowerCase(),
-            range,
-            block: rangeAnchorElement(range),
-            scopeId: 'saved-note',
-            savedLookup: lookup,
-          });
-        }
-        savedNoteMatches = resolved;
+        savedNoteMatches = [];
+        pendingSavedLookups = tryResolveSavedLookups(resp.lookups);
         refreshHighlightRegistry();
       } catch {
         // Ignore if background is unavailable.
@@ -586,6 +615,18 @@ export default defineContentScript({
 
       const depth = overrideDepth ?? defaultDepth;
       const anchor = resolveAnchorForRange(range);
+      const previousRequestId = activeCardState?.requestId;
+      if (previousRequestId && streamPort) {
+        try {
+          const cancelMsg: TermStreamCancelRequest = {
+            type: 'TERM_STREAM_CANCEL',
+            requestId: previousRequestId,
+          };
+          streamPort.postMessage(cancelMsg);
+        } catch {
+          // Port may have already disconnected; next ensureStreamPort reconnects.
+        }
+      }
       const requestId = `req-${++cardRequestSeq}`;
       activeCardState = {
         term,
@@ -900,6 +941,11 @@ export default defineContentScript({
       adapter = null;
       matches = [];
       savedNoteMatches = [];
+      pendingSavedLookups = [];
+      if (reanchorRetryTimer !== null) {
+        window.clearTimeout(reanchorRetryTimer);
+        reanchorRetryTimer = null;
+      }
       scannedLengthByBlock = new WeakMap<Element, number>();
       hideCard();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
@@ -921,6 +967,7 @@ export default defineContentScript({
       adapter = nextAdapter;
       stopObserver = nextAdapter.observeDynamicContent(() => {
         syncAdapterHighlights();
+        scheduleReanchorRetry();
         reportPageSummaryIfNeeded();
       });
       syncAdapterHighlights();
@@ -1139,6 +1186,7 @@ export default defineContentScript({
 
     ctx.onInvalidated(() => {
       if (hoverTimer !== null) window.clearTimeout(hoverTimer);
+      if (reanchorRetryTimer !== null) window.clearTimeout(reanchorRetryTimer);
       stopObserver?.();
       adapter?.dispose();
       document.removeEventListener('pointerdown', onPointerDownCapture, true);
