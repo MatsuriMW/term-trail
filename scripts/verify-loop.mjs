@@ -103,7 +103,12 @@ function isDocOnly(rel) {
   );
 }
 
-export function planVerification({ mode = 'fast', changedFiles = [], hasStaged = false } = {}) {
+export function planVerification({
+  mode = 'fast',
+  changedFiles = [],
+  hasStaged = false,
+  withChromeE2e = false,
+} = {}) {
   const files = [...new Set(changedFiles.map(normalizeRelPath).filter(Boolean))];
   const steps = [];
 
@@ -115,6 +120,9 @@ export function planVerification({ mode = 'fast', changedFiles = [], hasStaged =
     steps.push({ id: 'extension-fuzz', cmd: 'npm', args: ['run', 'test:fuzz'] });
     steps.push({ id: 'extension-zip', cmd: 'npm', args: ['run', 'zip'] });
     steps.push({ id: 'release-audit', cmd: 'npm', args: ['run', 'audit:release'] });
+    if (withChromeE2e) {
+      steps.push({ id: 'extension-e2e-chrome', cmd: 'npm', args: ['run', 'test:e2e:chrome'] });
+    }
     if (hasStaged) {
       steps.push({ id: 'staged-size', cmd: 'node', args: ['scripts/check-staged-files.mjs'] });
     }
@@ -125,6 +133,9 @@ export function planVerification({ mode = 'fast', changedFiles = [], hasStaged =
   // mode === "fast": diff-routed inner loop
   const touchedScripts = files.some((f) => f.startsWith('scripts/') || f === 'package.json' || f === 'lefthook.yml');
   const touchedExtension = files.some((f) => f.startsWith('extension/') || f.startsWith('.github/'));
+  const touchedReleaseAudit = files.some(
+    (f) => f === 'scripts/audit-release-zip.mjs' || f === 'extension/wxt.config.ts'
+  );
   const hasNonDoc = files.some((f) => !isDocOnly(f));
 
   if (hasStaged) {
@@ -133,10 +144,17 @@ export function planVerification({ mode = 'fast', changedFiles = [], hasStaged =
   if (touchedScripts || (!hasNonDoc && files.length === 0)) {
     steps.push({ id: 'verify-loop-test', cmd: 'npm', args: ['run', 'test:verify-loop'] });
   }
-  if (touchedExtension || (!hasNonDoc && files.length === 0)) {
+  if (touchedExtension || touchedReleaseAudit || (!hasNonDoc && files.length === 0)) {
     steps.push({ id: 'extension-typecheck', cmd: 'npm', args: ['run', 'typecheck'] });
     steps.push({ id: 'extension-build', cmd: 'npm', args: ['run', 'build'] });
     steps.push({ id: 'extension-test', cmd: 'npm', args: ['run', 'test'] });
+  }
+  if (touchedReleaseAudit) {
+    steps.push({ id: 'extension-zip', cmd: 'npm', args: ['run', 'zip'] });
+    steps.push({ id: 'release-audit', cmd: 'npm', args: ['run', 'audit:release'] });
+  }
+  if (withChromeE2e) {
+    steps.push({ id: 'extension-e2e-chrome', cmd: 'npm', args: ['run', 'test:e2e:chrome'] });
   }
   if (hasNonDoc) {
     steps.push({ id: 'diff-whitespace', cmd: 'git', args: ['diff', '--no-ext-diff', '--check'] });
@@ -148,6 +166,7 @@ function parseArgs(argv) {
   let mode = 'fast';
   let base = '';
   let worktreeOnly = false;
+  let withChromeE2e = false;
   let dryRun = false;
   let json = false;
 
@@ -163,6 +182,8 @@ function parseArgs(argv) {
       base = arg.slice('--base='.length);
     } else if (arg === '--worktree-only') {
       worktreeOnly = true;
+    } else if (arg === '--with-chrome-e2e') {
+      withChromeE2e = true;
     } else if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--json') {
@@ -172,7 +193,7 @@ function parseArgs(argv) {
   if (mode !== 'fast' && mode !== 'full') {
     throw new Error(`Invalid --mode '${mode}' (expected fast|full)`);
   }
-  return { mode, base, worktreeOnly, dryRun, json };
+  return { mode, base, worktreeOnly, withChromeE2e, dryRun, json };
 }
 
 function runGitText(cwd, args) {
@@ -232,6 +253,7 @@ function runCli() {
     mode: args.mode,
     changedFiles: state.changedFiles,
     hasStaged: state.hasStaged,
+    withChromeE2e: args.withChromeE2e,
   });
 
   if (args.dryRun) {

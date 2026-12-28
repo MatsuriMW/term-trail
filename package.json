@@ -11,6 +11,7 @@
     "audit:release": "node scripts/audit-release-zip.mjs",
     "test": "npm --prefix extension run test",
     "test:fuzz": "npm --prefix extension exec vitest run tests/fuzz-core.test.ts",
+    "test:e2e:chrome": "node scripts/e2e-chrome-smoke.mjs",
     "test:verify-loop": "node --test scripts/verify-loop.test.mjs",
     "verify:fast": "node scripts/verify-loop.mjs --mode fast",
     "verify:full": "node scripts/verify-loop.mjs --mode full"
