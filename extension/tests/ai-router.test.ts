@@ -2,8 +2,10 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   askTrailWithRouter,
-  disambiguateSearchQuery,
   generateTrailConvergenceReport,
+} from '../src/ai/deep-router';
+import {
+  disambiguateSearchQuery,
   resolveTermWithRouter,
 } from '../src/ai/router';
 import { TermTrailDb } from '../src/shared/db';

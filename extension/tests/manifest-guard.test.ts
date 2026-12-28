@@ -106,5 +106,10 @@ describe('MV3 manifest & v1.3 red-line guards', () => {
         expect(html).not.toContain(cdn);
       }
     }
+
+    const htmlPages = readdirSync(OUTPUT_DIR)
+      .filter((f) => f.endsWith('.html'))
+      .sort();
+    expect(htmlPages).toEqual(['options.html', 'sidepanel.html']);
   });
 });

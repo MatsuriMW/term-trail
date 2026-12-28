@@ -5,19 +5,30 @@ export interface NanoPromptResult {
   usage?: { inputTokens: number; outputTokens: number };
 }
 
+/**
+ * Chrome Prompt API currently validates expectedOutputs languages against an allowlist
+ * (e.g. en/es/ja) and throws NotSupportedError if 'zh' is passed. Keep 'en' here so
+ * availability() and create() agree; prompts still request concise Chinese output.
+ */
+export const NANO_LANGUAGE_OPTIONS = {
+  expectedOutputs: [{ type: 'text' as const, languages: ['en'] }],
+};
+
+interface LanguageModelCreateOptions {
+  initialPrompts?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  expectedOutputs?: Array<{ type: 'text'; languages?: string[] }>;
+  signal?: AbortSignal;
+  monitor?: (monitor: {
+    addEventListener: (
+      type: 'downloadprogress',
+      listener: (ev: ProgressEvent) => void
+    ) => void;
+  }) => void;
+}
+
 interface LanguageModelGlobalLike {
   availability?: (options?: Record<string, unknown>) => Promise<AiAvailability>;
-  create?: (options?: {
-    initialPrompts?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-    expectedOutputs?: Array<{ type: 'text'; languages?: string[] }>;
-    signal?: AbortSignal;
-    monitor?: (monitor: {
-      addEventListener: (
-        type: 'downloadprogress',
-        listener: (ev: ProgressEvent) => void
-      ) => void;
-    }) => void;
-  }) => Promise<LanguageModelSessionLike>;
+  create?: (options?: LanguageModelCreateOptions) => Promise<LanguageModelSessionLike>;
 }
 
 interface LanguageModelSessionLike {
@@ -36,6 +47,55 @@ function getLanguageModelGlobal(): LanguageModelGlobalLike | undefined {
   return (globalThis as { LanguageModel?: LanguageModelGlobalLike }).LanguageModel;
 }
 
+function isNotSupportedError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { name?: unknown }).name === 'NotSupportedError'
+  );
+}
+
+async function createSessionWithLanguageFallback(
+  api: LanguageModelGlobalLike,
+  options: LanguageModelCreateOptions
+): Promise<LanguageModelSessionLike> {
+  if (typeof api.create !== 'function') {
+    throw new Error('LanguageModel API unavailable');
+  }
+  try {
+    return await api.create({ ...options, ...NANO_LANGUAGE_OPTIONS });
+  } catch (err) {
+    if (!isNotSupportedError(err)) {
+      throw err;
+    }
+    const { expectedOutputs: _ignored, ...bareOptions } = options;
+    return api.create(bareOptions);
+  }
+}
+
+export function formatNanoDownloadError(err: unknown): string {
+  const errObj =
+    typeof err === 'object' && err !== null
+      ? (err as { name?: unknown; message?: unknown })
+      : null;
+  const name = typeof errObj?.name === 'string' ? errObj.name : '';
+  const message =
+    typeof errObj?.message === 'string'
+      ? errObj.message.trim()
+      : err instanceof Error
+        ? err.message.trim()
+        : String(err).trim();
+  const detail = [name, message].filter(Boolean).join(': ') || '未知错误';
+
+  if (name === 'NotAllowedError') {
+    return '需要直接点击按钮触发模型下载（缺少用户手势）';
+  }
+  if (name === 'NotSupportedError') {
+    return `当前 Chrome 暂不支持该端侧模型配置（${detail}），可改用 BYOK 或 Wiki/MDN`;
+  }
+  return `下载失败：${detail}（可在 chrome://on-device-internals 检查状态与 22GB 磁盘空间）`;
+}
+
 /**
  * Read-only availability check with timeout so headless environments never stall UI.
  * Never triggers model download.
@@ -47,24 +107,31 @@ export async function checkNanoAvailability(
   if (!api || typeof api.availability !== 'function') {
     return 'unavailable';
   }
-  try {
-    const result = await Promise.race<AiAvailability>([
-      api.availability(),
+
+  const normalize = (value: unknown): AiAvailability =>
+    value === 'available' ||
+    value === 'downloadable' ||
+    value === 'downloading' ||
+    value === 'unavailable'
+      ? value
+      : 'unavailable';
+
+  const runWithTimeout = (opts?: Record<string, unknown>) =>
+    Promise.race<AiAvailability>([
+      api.availability!(opts).then(normalize),
       new Promise<AiAvailability>((resolve) =>
         setTimeout(() => resolve('unavailable'), timeoutMs)
       ),
     ]);
-    if (
-      result === 'available' ||
-      result === 'downloadable' ||
-      result === 'downloading' ||
-      result === 'unavailable'
-    ) {
-      return result;
-    }
-    return 'unavailable';
+
+  try {
+    return await runWithTimeout(NANO_LANGUAGE_OPTIONS);
   } catch {
-    return 'unavailable';
+    try {
+      return await runWithTimeout();
+    } catch {
+      return 'unavailable';
+    }
   }
 }
 
@@ -140,8 +207,7 @@ export class BuiltInNanoSessionManager {
       return false;
     }
     this.dispose();
-    const created = await api.create({
-      expectedOutputs: [{ type: 'text', languages: ['zh', 'en'] }],
+    const created = await createSessionWithLanguageFallback(api, {
       monitor(monitor) {
         monitor.addEventListener('downloadprogress', (ev) => {
           const loaded = typeof ev.loaded === 'number' ? ev.loaded : 0;
@@ -176,9 +242,8 @@ export class BuiltInNanoSessionManager {
 
     if (!this.session || this.currentSystemPrompt !== params.systemPrompt) {
       this.dispose();
-      this.session = await api.create({
+      this.session = await createSessionWithLanguageFallback(api, {
         initialPrompts: [{ role: 'system', content: params.systemPrompt }],
-        expectedOutputs: [{ type: 'text', languages: ['zh', 'en'] }],
         signal: params.signal,
       });
       this.currentSystemPrompt = params.systemPrompt;
@@ -225,9 +290,8 @@ export async function tryDirectNanoPrompt(params: {
 
   let session: LanguageModelSessionLike | null = null;
   try {
-    session = await api.create({
+    session = await createSessionWithLanguageFallback(api, {
       initialPrompts: [{ role: 'system', content: params.systemPrompt }],
-      expectedOutputs: [{ type: 'text', languages: ['zh', 'en'] }],
       signal: params.signal,
     });
     const fullText = await consumePromptStream(session, params.userPrompt, {
@@ -244,105 +308,5 @@ export async function tryDirectNanoPrompt(params: {
     } catch {
       // Ignore cleanup errors.
     }
-  }
-}
-
-interface SummarizerGlobalLike {
-  availability?: (options?: Record<string, unknown>) => Promise<AiAvailability>;
-  create?: (options?: {
-    type?: 'key-points' | 'tldr' | 'teaser' | 'headline';
-    format?: 'markdown' | 'plain-text';
-    length?: 'short' | 'medium' | 'long';
-    sharedContext?: string;
-    signal?: AbortSignal;
-  }) => Promise<SummarizerSessionLike>;
-}
-
-interface SummarizerSessionLike {
-  summarize(input: string, options?: { context?: string; signal?: AbortSignal }): Promise<string>;
-  destroy?: () => void;
-}
-
-function getSummarizerGlobal(): SummarizerGlobalLike | undefined {
-  return (globalThis as { Summarizer?: SummarizerGlobalLike }).Summarizer;
-}
-
-/**
- * Read-only availability check with timeout so headless environments never stall UI.
- */
-export async function checkSummarizerAvailability(
-  timeoutMs = 2500
-): Promise<AiAvailability> {
-  const api = getSummarizerGlobal();
-  if (!api || typeof api.availability !== 'function') {
-    return 'unavailable';
-  }
-  try {
-    const result = await Promise.race<AiAvailability>([
-      api.availability(),
-      new Promise<AiAvailability>((resolve) =>
-        setTimeout(() => resolve('unavailable'), timeoutMs)
-      ),
-    ]);
-    if (
-      result === 'available' ||
-      result === 'downloadable' ||
-      result === 'downloading' ||
-      result === 'unavailable'
-    ) {
-      return result;
-    }
-    return 'unavailable';
-  } catch {
-    return 'unavailable';
-  }
-}
-
-/**
- * Holds a Chrome Summarizer API session inside the Side Panel Window context.
- */
-export class BuiltInSummarizerManager {
-  private session: SummarizerSessionLike | null = null;
-
-  async availability(timeoutMs = 2500): Promise<AiAvailability> {
-    return checkSummarizerAvailability(timeoutMs);
-  }
-
-  async summarizeKeyPoints(
-    text: string,
-    context?: string,
-    signal?: AbortSignal
-  ): Promise<string> {
-    const api = getSummarizerGlobal();
-    if (!api || typeof api.create !== 'function') {
-      throw new Error('Summarizer API unavailable');
-    }
-
-    const state = await this.availability();
-    if (state !== 'available') {
-      throw new Error(`Summarizer not ready: ${state}`);
-    }
-
-    if (!this.session) {
-      this.session = await api.create({
-        type: 'key-points',
-        format: 'markdown',
-        length: 'medium',
-        sharedContext: '中文研究浏览思维链总结，关注因果脉络与未解问题。',
-        signal,
-      });
-    }
-
-    const output = await this.session.summarize(text, { context, signal });
-    return output.trim();
-  }
-
-  dispose(): void {
-    try {
-      this.session?.destroy?.();
-    } catch {
-      // Ignore cleanup errors.
-    }
-    this.session = null;
   }
 }

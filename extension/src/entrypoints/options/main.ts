@@ -8,6 +8,7 @@ import {
 import {
   BuiltInNanoSessionManager,
   checkNanoAvailability,
+  formatNanoDownloadError,
 } from '../../ai/providers/builtin-nano';
 import {
   readAiSettings,
@@ -248,11 +249,8 @@ nanoDownloadBtnEl.addEventListener('click', async () => {
     }
   } catch (err) {
     nanoDownloadBtnEl.disabled = false;
-    setStatus(
-      nanoStatusEl,
-      err instanceof Error ? err.message : '下载失败',
-      'err'
-    );
+    nanoStatusEl.title = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    setStatus(nanoStatusEl, formatNanoDownloadError(err), 'err');
   }
 });
 

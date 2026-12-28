@@ -2,8 +2,9 @@ import './style.css';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 import { selectSiteAdapter } from '../../adapters/registry';
+import { createTermCardController } from '../../content/term-card-ui';
+import { SETTINGS_KEY_HOVER } from '../../shared/constants';
 import {
-  TERM_HIGHLIGHT_ACTIVE_NAME,
   TERM_HIGHLIGHT_BLINDSPOT_NAME,
   TERM_HIGHLIGHT_NAME,
   TERM_HIGHLIGHT_NOTE_NAME,
@@ -16,87 +17,24 @@ import type {
   MasterySnapshot,
   PublicAiPreferences,
   SiteAdapter,
-  StreamPortEvent,
   SwToContentMessage,
-  TermEngine,
   TermLookup,
-  TermSource,
-  TermStreamCancelRequest,
-  TermStreamRequest,
 } from '../../shared/models';
-import {
-  captureTextQuoteSelector,
-  resolveTextQuoteSelector,
-} from '../../shared/text-quote-anchor';
 import {
   extractSentenceContext,
   hitTestTermRanges,
   scanBlockForTerms,
   type ScannedTermMatch,
 } from '../../shared/term-scanner';
+import { resolveTextQuoteSelector } from '../../shared/text-quote-anchor';
 
 const SHADOW_UI_NAME = 'term-trail-card';
-const SETTINGS_KEY_HOVER = 'termTrailHoverPreview';
 const MAX_ACTIVE_TERMS = 48;
-const VIEWPORT_MARGIN_PX = 12;
-
-interface ActiveCardState {
-  term: string;
-  contextSnippet: string;
-  explanation: string;
-  depth: ExplanationDepth;
-  range: Range;
-  anchor: AnchorIdentity;
-  requestId: string;
-  engine?: TermEngine;
-  sources?: TermSource[];
-}
 
 interface ScopedTermMatch extends ScannedTermMatch {
   block: Element;
   scopeId: string;
   savedLookup?: TermLookup;
-}
-
-function formatEngineLabel(
-  engine: TermEngine | undefined,
-  cached: boolean | undefined,
-  fallbackReason?: string
-): string {
-  const base =
-    engine === 'gemini_nano'
-      ? '端侧 Gemini Nano'
-      : engine === 'byok'
-        ? 'BYOK 直连'
-        : 'Wikipedia / MDN';
-  if (cached) return `${base} · 本地缓存`;
-  if (fallbackReason) return `${base} · 自动回退`;
-  return base;
-}
-
-function positionCard(card: HTMLElement, anchorRect: DOMRect): void {
-  const cardWidth = 312;
-  const maxX = Math.max(
-    VIEWPORT_MARGIN_PX,
-    window.innerWidth - cardWidth - VIEWPORT_MARGIN_PX
-  );
-  const left = Math.min(Math.max(VIEWPORT_MARGIN_PX, Math.round(anchorRect.left)), maxX);
-
-  const cardHeight = Math.min(460, card.offsetHeight || 280);
-  const spaceBelow = window.innerHeight - anchorRect.bottom - VIEWPORT_MARGIN_PX;
-  const belowTop = Math.round(anchorRect.bottom + 8);
-  const aboveTop = Math.round(anchorRect.top - cardHeight - 8);
-
-  const top =
-    spaceBelow >= cardHeight || anchorRect.top < cardHeight
-      ? Math.max(
-          VIEWPORT_MARGIN_PX,
-          Math.min(belowTop, window.innerHeight - cardHeight - VIEWPORT_MARGIN_PX)
-        )
-      : Math.max(VIEWPORT_MARGIN_PX, aboveTop);
-
-  card.style.left = `${left}px`;
-  card.style.top = `${top}px`;
 }
 
 function rangeAnchorElement(range: Range): Element {
@@ -124,8 +62,6 @@ export default defineContentScript({
     let defaultDepth: ExplanationDepth = 'plain';
     let showPromptPreview = false;
     let lastObservedUrl = location.href;
-    let activeCardState: ActiveCardState | null = null;
-    let cardRequestSeq = 0;
     let hoverTimer: number | null = null;
     let lastHoverKey = '';
     let adapter: SiteAdapter | null = null;
@@ -135,8 +71,7 @@ export default defineContentScript({
     let pendingSavedLookups: TermLookup[] = [];
     let reanchorRetryTimer: number | null = null;
     let scannedLengthByBlock = new WeakMap<Element, number>();
-    let streamPort: chrome.runtime.Port | null = null;
-    let reportedSummaryUrls = new Set<string>();
+    const reportedSummaryUrls = new Set<string>();
     let knownTerms = new Set<string>();
     let blindSpotTerms = new Set<string>();
     let lookupCountsByTerm: Record<string, number> = {};
@@ -165,59 +100,11 @@ export default defineContentScript({
 
     injectHighlightStyles(document);
 
-    let cardEl: HTMLElement | null = null;
-    let titleEl: HTMLElement | null = null;
-    let sourceEl: HTMLElement | null = null;
-    let descEl: HTMLElement | null = null;
-    let contextEl: HTMLElement | null = null;
-    let previewWrapEl: HTMLDetailsElement | null = null;
-    let previewPreEl: HTMLPreElement | null = null;
-    let sourcesWrapEl: HTMLElement | null = null;
-    let sourcesListEl: HTMLElement | null = null;
-    let noteBtnEl: HTMLButtonElement | null = null;
-    let knownBtnEl: HTMLButtonElement | null = null;
-    let depthPlainBtnEl: HTMLButtonElement | null = null;
-    let depthTechBtnEl: HTMLButtonElement | null = null;
-
-    const rescanWithCurrentMastery = (): void => {
-      if (!adapter || !highlightEnabled) return;
-      scannedLengthByBlock = new WeakMap<Element, number>();
-      syncAdapterHighlights();
-      refreshHighlightRegistry();
-    };
-
-    const loadMasterySnapshot = async (): Promise<void> => {
-      try {
-        const resp = (await chrome.runtime.sendMessage({
-          type: 'MASTERY_GET_SNAPSHOT',
-        })) as { ok?: boolean; snapshot?: MasterySnapshot };
-        if (resp?.ok && resp.snapshot) {
-          knownTerms = new Set(resp.snapshot.knownTerms.map((t) => t.toLowerCase()));
-          blindSpotTerms = new Set(
-            resp.snapshot.blindSpots.map((e) => e.normalizedTerm.toLowerCase())
-          );
-          lookupCountsByTerm = { ...resp.snapshot.countsByNormalized };
-          rescanWithCurrentMastery();
-        }
-      } catch {
-        // Keep empty sets if SW is waking up.
-      }
-    };
-    void loadMasterySnapshot();
-
-    const disconnectStreamPort = (): void => {
-      try {
-        streamPort?.disconnect();
-      } catch {
-        // Ignore disconnect errors.
-      }
-      streamPort = null;
-    };
-
     const refreshHighlightRegistry = (): void => {
       if (!CSS.highlights || typeof Highlight !== 'function') return;
       matches = matches.filter(
-        (m) => m.range.startContainer.isConnected && !knownTerms.has(m.normalizedTerm)
+        (m) =>
+          m.range.startContainer.isConnected && !knownTerms.has(m.normalizedTerm)
       );
       savedNoteMatches = savedNoteMatches.filter(
         (m) => m.range.startContainer.isConnected
@@ -245,7 +132,10 @@ export default defineContentScript({
       if (blindRanges.length === 0) {
         CSS.highlights.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
       } else {
-        CSS.highlights.set(TERM_HIGHLIGHT_BLINDSPOT_NAME, new Highlight(...blindRanges));
+        CSS.highlights.set(
+          TERM_HIGHLIGHT_BLINDSPOT_NAME,
+          new Highlight(...blindRanges)
+        );
       }
       if (savedNoteMatches.length === 0) {
         CSS.highlights.delete(TERM_HIGHLIGHT_NOTE_NAME);
@@ -256,6 +146,105 @@ export default defineContentScript({
         );
       }
     };
+
+    const syncAdapterHighlights = (): void => {
+      if (!adapter || !highlightEnabled) {
+        CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+        return;
+      }
+
+      matches = matches.filter(
+        (m) => m.block.isConnected && m.range.startContainer.isConnected
+      );
+
+      const seenByScope = new Map<string, Set<string>>();
+      const getSeenSet = (scopeId: string): Set<string> => {
+        let set = seenByScope.get(scopeId);
+        if (!set) {
+          set = new Set<string>();
+          seenByScope.set(scopeId, set);
+        }
+        return set;
+      };
+      for (const existing of matches) {
+        getSeenSet(existing.scopeId).add(existing.normalizedTerm);
+      }
+
+      const maxPerBlock = adapter.id === 'x-twitter' ? 6 : 3;
+      const readableBlocks = adapter.getReadableRoots();
+
+      for (const block of readableBlocks) {
+        if (!block.isConnected) continue;
+        const currentLen = (block.textContent ?? '').length;
+        const prevLen = scannedLengthByBlock.get(block);
+        if (prevLen === currentLen) {
+          continue;
+        }
+
+        if (prevLen !== undefined) {
+          const removed = matches.filter((m) => m.block === block);
+          matches = matches.filter((m) => m.block !== block);
+          for (const entry of removed) {
+            const stillPresent = matches.some(
+              (m) =>
+                m.scopeId === entry.scopeId &&
+                m.normalizedTerm === entry.normalizedTerm
+            );
+            if (!stillPresent) {
+              seenByScope.get(entry.scopeId)?.delete(entry.normalizedTerm);
+            }
+          }
+        }
+
+        scannedLengthByBlock.set(block, currentLen);
+        if (matches.length >= MAX_ACTIVE_TERMS) continue;
+
+        const anchor = adapter.resolveAnchorIdentity(block);
+        const scopeSeen = getSeenSet(anchor.scopeId);
+        const found = scanBlockForTerms(block, scopeSeen, {
+          maxPerBlock,
+          maxTotal: MAX_ACTIVE_TERMS,
+          currentCount: matches.length,
+          knownTerms,
+          blindSpotTerms,
+        });
+        for (const entry of found) {
+          matches.push({
+            ...entry,
+            block,
+            scopeId: anchor.scopeId,
+          });
+        }
+      }
+
+      refreshHighlightRegistry();
+    };
+
+    const rescanWithCurrentMastery = (): void => {
+      if (!adapter || !highlightEnabled) return;
+      scannedLengthByBlock = new WeakMap<Element, number>();
+      syncAdapterHighlights();
+      refreshHighlightRegistry();
+    };
+
+    const loadMasterySnapshot = async (): Promise<void> => {
+      try {
+        const resp = (await chrome.runtime.sendMessage({
+          type: 'MASTERY_GET_SNAPSHOT',
+        })) as { ok?: boolean; snapshot?: MasterySnapshot };
+        if (resp?.ok && resp.snapshot) {
+          knownTerms = new Set(resp.snapshot.knownTerms.map((t) => t.toLowerCase()));
+          blindSpotTerms = new Set(
+            resp.snapshot.blindSpots.map((e) => e.normalizedTerm.toLowerCase())
+          );
+          lookupCountsByTerm = { ...resp.snapshot.countsByNormalized };
+          rescanWithCurrentMastery();
+        }
+      } catch {
+        // Keep empty sets if SW is waking up.
+      }
+    };
+    void loadMasterySnapshot();
 
     const tryResolveSavedLookups = (lookups: TermLookup[]): TermLookup[] => {
       const alreadyIds = new Set(
@@ -339,79 +328,6 @@ export default defineContentScript({
         .catch(() => {});
     };
 
-    const syncAdapterHighlights = (): void => {
-      if (!adapter || !highlightEnabled) {
-        CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
-        return;
-      }
-
-      matches = matches.filter(
-        (m) => m.block.isConnected && m.range.startContainer.isConnected
-      );
-
-      const seenByScope = new Map<string, Set<string>>();
-      const getSeenSet = (scopeId: string): Set<string> => {
-        let set = seenByScope.get(scopeId);
-        if (!set) {
-          set = new Set<string>();
-          seenByScope.set(scopeId, set);
-        }
-        return set;
-      };
-      for (const existing of matches) {
-        getSeenSet(existing.scopeId).add(existing.normalizedTerm);
-      }
-
-      const maxPerBlock = adapter.id === 'x-twitter' ? 6 : 3;
-      const readableBlocks = adapter.getReadableRoots();
-
-      for (const block of readableBlocks) {
-        if (!block.isConnected) continue;
-        const currentLen = (block.textContent ?? '').length;
-        const prevLen = scannedLengthByBlock.get(block);
-        if (prevLen === currentLen) {
-          continue;
-        }
-
-        if (prevLen !== undefined) {
-          const removed = matches.filter((m) => m.block === block);
-          matches = matches.filter((m) => m.block !== block);
-          for (const entry of removed) {
-            const stillPresent = matches.some(
-              (m) =>
-                m.scopeId === entry.scopeId &&
-                m.normalizedTerm === entry.normalizedTerm
-            );
-            if (!stillPresent) {
-              seenByScope.get(entry.scopeId)?.delete(entry.normalizedTerm);
-            }
-          }
-        }
-
-        scannedLengthByBlock.set(block, currentLen);
-        if (matches.length >= MAX_ACTIVE_TERMS) continue;
-
-        const anchor = adapter.resolveAnchorIdentity(block);
-        const scopeSeen = getSeenSet(anchor.scopeId);
-        const found = scanBlockForTerms(block, scopeSeen, {
-          maxPerBlock,
-          maxTotal: MAX_ACTIVE_TERMS,
-          currentCount: matches.length,
-          knownTerms,
-          blindSpotTerms,
-        });
-        for (const entry of found) {
-          matches.push({
-            ...entry,
-            block,
-            scopeId: anchor.scopeId,
-          });
-        }
-      }
-
-      refreshHighlightRegistry();
-    };
-
     const resolveAnchorForRange = (range: Range): AnchorIdentity => {
       const el = rangeAnchorElement(range);
       if (adapter) {
@@ -425,521 +341,40 @@ export default defineContentScript({
       };
     };
 
-    const updateDepthButtons = (depth: ExplanationDepth): void => {
-      if (!depthPlainBtnEl || !depthTechBtnEl) return;
-      depthPlainBtnEl.classList.toggle('is-active', depth === 'plain');
-      depthPlainBtnEl.setAttribute('aria-selected', String(depth === 'plain'));
-      depthTechBtnEl.classList.toggle('is-active', depth === 'technical');
-      depthTechBtnEl.setAttribute('aria-selected', String(depth === 'technical'));
-    };
-
-    const hideCard = (): void => {
-      activeCardState = null;
-      disconnectStreamPort();
-      if (cardEl) {
-        cardEl.hidden = true;
-      }
-      CSS.highlights?.delete(TERM_HIGHLIGHT_ACTIVE_NAME);
-    };
-
-    const renderSources = (
-      sources: Array<{ label: string; url: string }>,
-      term: string,
-      contextSnippet: string,
-      anchor: AnchorIdentity
-    ): void => {
-      if (!sourcesWrapEl || !sourcesListEl) return;
-      sourcesListEl.textContent = '';
-      if (sources.length === 0) {
-        sourcesWrapEl.hidden = true;
-        return;
-      }
-      for (const src of sources.slice(0, 3)) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'tt-source-chip';
-        chip.textContent = src.label;
-        chip.title = src.url;
-        chip.addEventListener('click', () => {
-          void chrome.runtime.sendMessage({
-            type: 'TERM_SEARCH_OPEN',
-            term,
-            contextSnippet,
-            sourceUrl: anchor.canonicalUrl,
-            sourceTitle: anchor.title,
-            anchorScopeId: anchor.scopeId,
-            isMultiTopicFeed: anchor.isMultiTopicFeed,
-            mode: 'direct_ref',
-            targetUrl: src.url,
-          });
-          hideCard();
+    const cardUi = createTermCardController({
+      getDefaultDepth: () => defaultDepth,
+      getShowPromptPreview: () => showPromptPreview,
+      getKnownTerms: () => knownTerms,
+      getLookupCounts: () => lookupCountsByTerm,
+      resolveAnchor: resolveAnchorForRange,
+      onSaveLocalNote: (savedLookup, savedRange) => {
+        savedNoteMatches.push({
+          term: savedLookup.term,
+          normalizedTerm: savedLookup.term.toLowerCase(),
+          range: savedRange,
+          block: rangeAnchorElement(savedRange),
+          scopeId: 'saved-note',
+          savedLookup,
         });
-        sourcesListEl.append(chip);
-      }
-      sourcesWrapEl.hidden = false;
-    };
-
-    const ensureStreamPort = (): chrome.runtime.Port => {
-      if (streamPort) return streamPort;
-      const port = chrome.runtime.connect({ name: 'term-stream' });
-      streamPort = port;
-
-      port.onMessage.addListener((rawMsg: unknown) => {
-        const event = rawMsg as StreamPortEvent | undefined;
-        if (!event || !activeCardState || event.requestId !== activeCardState.requestId) {
-          return;
-        }
-        if (!descEl || !sourceEl || !cardEl || !previewWrapEl || !previewPreEl) return;
-
-        if (event.type === 'chunk') {
-          if (descEl.classList.contains('is-loading')) {
-            descEl.classList.remove('is-loading');
-            descEl.textContent = '';
-          }
-          activeCardState.explanation += event.delta;
-          descEl.textContent = activeCardState.explanation;
-          positionCard(cardEl, activeCardState.range.getBoundingClientRect());
-          return;
-        }
-
-        if (event.type === 'done') {
-          descEl.classList.remove('is-loading');
-          activeCardState.explanation = event.fullText || activeCardState.explanation;
-          activeCardState.engine = event.engine;
-          activeCardState.sources = event.sources ?? [];
-          descEl.textContent = activeCardState.explanation;
-          sourceEl.textContent = formatEngineLabel(
-            event.engine,
-            event.cached,
-            event.fallbackReason
-          );
-          if (event.fallbackReason) {
-            sourceEl.title = event.fallbackReason;
-          } else {
-            sourceEl.removeAttribute('title');
-          }
-          if (showPromptPreview && event.promptPreview) {
-            previewPreEl.textContent = event.promptPreview;
-            previewWrapEl.hidden = false;
-          } else {
-            previewWrapEl.hidden = true;
-          }
-          renderSources(
-            event.sources ?? [],
-            activeCardState.term,
-            activeCardState.contextSnippet,
-            activeCardState.anchor
-          );
-          positionCard(cardEl, activeCardState.range.getBoundingClientRect());
-          return;
-        }
-
-        if (event.type === 'error') {
-          descEl.classList.remove('is-loading');
-          sourceEl.textContent = '查询暂不可用';
-          descEl.textContent = event.message || '后台服务异常，可直接点击「组内搜索深挖」。';
-          positionCard(cardEl, activeCardState.range.getBoundingClientRect());
-        }
-      });
-
-      port.onDisconnect.addListener(() => {
-        if (streamPort === port) {
-          streamPort = null;
-        }
-      });
-
-      return port;
-    };
-
-    const showSavedNoteCard = (
-      lookup: TermLookup,
-      range: Range
-    ): void => {
-      if (
-        !cardEl ||
-        !titleEl ||
-        !sourceEl ||
-        !descEl ||
-        !contextEl ||
-        !sourcesWrapEl ||
-        !previewWrapEl ||
-        !noteBtnEl
-      ) {
-        return;
-      }
-      const anchor = resolveAnchorForRange(range);
-      activeCardState = {
-        term: lookup.term,
-        contextSnippet: lookup.contextSnippet,
-        explanation: lookup.explanation,
-        depth: defaultDepth,
-        range,
-        anchor,
-        requestId: `saved-${++cardRequestSeq}`,
-        engine: lookup.engine,
-        sources: lookup.sources,
-      };
-      titleEl.textContent = lookup.term;
-      sourceEl.textContent = `已保存注脚 · ${formatEngineLabel(lookup.engine, true)}`;
-      sourceEl.removeAttribute('title');
-      descEl.classList.remove('is-loading');
-      descEl.textContent = lookup.explanation;
-      contextEl.textContent = lookup.contextSnippet || '当前未提取到段落语境。';
-      previewWrapEl.hidden = true;
-      noteBtnEl.disabled = true;
-      noteBtnEl.textContent = '已回标历史注脚';
-      updateDepthButtons(defaultDepth);
-      renderSources(lookup.sources ?? [], lookup.term, lookup.contextSnippet, anchor);
-
-      if (
-        CSS.highlights &&
-        typeof Highlight === 'function' &&
-        range.startContainer.isConnected
-      ) {
-        CSS.highlights.set(TERM_HIGHLIGHT_ACTIVE_NAME, new Highlight(range));
-      }
-      cardEl.hidden = false;
-      positionCard(cardEl, range.getBoundingClientRect());
-    };
-
-    const showCard = (
-      term: string,
-      contextSnippet: string,
-      range: Range,
-      overrideDepth?: ExplanationDepth
-    ): void => {
-      if (
-        !cardEl ||
-        !titleEl ||
-        !sourceEl ||
-        !descEl ||
-        !contextEl ||
-        !sourcesWrapEl ||
-        !previewWrapEl ||
-        !noteBtnEl
-      ) {
-        return;
-      }
-
-      const depth = overrideDepth ?? defaultDepth;
-      const anchor = resolveAnchorForRange(range);
-      const previousRequestId = activeCardState?.requestId;
-      if (previousRequestId && streamPort) {
-        try {
-          const cancelMsg: TermStreamCancelRequest = {
-            type: 'TERM_STREAM_CANCEL',
-            requestId: previousRequestId,
-          };
-          streamPort.postMessage(cancelMsg);
-        } catch {
-          // Port may have already disconnected; next ensureStreamPort reconnects.
-        }
-      }
-      const requestId = `req-${++cardRequestSeq}`;
-      activeCardState = {
-        term,
-        contextSnippet,
-        explanation: '',
-        depth,
-        range,
-        anchor,
-        requestId,
-      };
-
-      titleEl.textContent = term;
-      const priorCount = lookupCountsByTerm[term.trim().toLowerCase()] ?? 0;
-      sourceEl.textContent =
-        priorCount >= 2 ? `已查 ${priorCount} 次 · 盲区词 · 正在生成释义…` : '正在生成释义…';
-      sourceEl.removeAttribute('title');
-      if (knownBtnEl) {
-        const isKnown = knownTerms.has(term.trim().toLowerCase());
-        knownBtnEl.disabled = isKnown;
-        knownBtnEl.textContent = isKnown ? '已懂' : '已掌握';
-      }
-      descEl.textContent = '正在连接推理槽位…';
-      descEl.classList.add('is-loading');
-      contextEl.textContent = contextSnippet || '当前未提取到段落语境。';
-      sourcesWrapEl.hidden = true;
-      previewWrapEl.hidden = true;
-      previewWrapEl.open = false;
-      noteBtnEl.disabled = false;
-      noteBtnEl.textContent = '记为本页注脚';
-      updateDepthButtons(depth);
-
-      if (
-        CSS.highlights &&
-        typeof Highlight === 'function' &&
-        range.startContainer.isConnected
-      ) {
-        CSS.highlights.set(TERM_HIGHLIGHT_ACTIVE_NAME, new Highlight(range));
-      }
-
-      cardEl.hidden = false;
-      positionCard(cardEl, range.getBoundingClientRect());
-
-      try {
-        const port = ensureStreamPort();
-        const req: TermStreamRequest = {
-          type: 'TERM_STREAM_REQUEST',
-          requestId,
-          term,
-          contextSnippet,
-          explanationDepth: depth,
-          url: anchor.canonicalUrl,
-          title: anchor.title,
-          anchorScopeId: anchor.scopeId,
-          isMultiTopicFeed: anchor.isMultiTopicFeed,
-        };
-        port.postMessage(req);
-      } catch {
-        descEl.classList.remove('is-loading');
-        sourceEl.textContent = '查询暂不可用';
-        descEl.textContent = '后台服务连接中断，可直接点击「组内搜索深挖」。';
-      }
-    };
+        refreshHighlightRegistry();
+      },
+      onMarkKnown: (term) => {
+        const norm = term.trim().toLowerCase();
+        knownTerms.add(norm);
+        blindSpotTerms.delete(norm);
+        matches = matches.filter((m) => m.normalizedTerm !== norm);
+        refreshHighlightRegistry();
+      },
+    });
 
     const ui = await createShadowRootUi(ctx, {
       name: SHADOW_UI_NAME,
       position: 'inline',
       anchor: 'body',
       append: 'last',
-      onMount(container) {
-        const card = document.createElement('section');
-        card.className = 'tt-card';
-        card.setAttribute('role', 'dialog');
-        card.setAttribute('aria-label', '术语语境释义');
-        card.hidden = true;
-
-        const head = document.createElement('div');
-        head.className = 'tt-head';
-
-        const titleWrap = document.createElement('div');
-        titleWrap.className = 'tt-title-wrap';
-        const title = document.createElement('strong');
-        title.className = 'tt-title';
-        const source = document.createElement('span');
-        source.className = 'tt-source';
-        titleWrap.append(title, source);
-
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'tt-close';
-        closeBtn.setAttribute('aria-label', '关闭术语卡');
-        closeBtn.textContent = '×';
-        closeBtn.addEventListener('click', hideCard);
-
-        head.append(titleWrap, closeBtn);
-
-        const depthRow = document.createElement('div');
-        depthRow.className = 'tt-depth-row';
-        depthRow.setAttribute('role', 'tablist');
-        depthRow.setAttribute('aria-label', '解释档位');
-
-        const plainBtn = document.createElement('button');
-        plainBtn.type = 'button';
-        plainBtn.className = 'tt-depth-btn is-active';
-        plainBtn.setAttribute('role', 'tab');
-        plainBtn.setAttribute('aria-selected', 'true');
-        plainBtn.textContent = '通俗';
-        plainBtn.addEventListener('click', () => {
-          if (!activeCardState || activeCardState.depth === 'plain') return;
-          showCard(
-            activeCardState.term,
-            activeCardState.contextSnippet,
-            activeCardState.range,
-            'plain'
-          );
-        });
-
-        const techBtn = document.createElement('button');
-        techBtn.type = 'button';
-        techBtn.className = 'tt-depth-btn';
-        techBtn.setAttribute('role', 'tab');
-        techBtn.setAttribute('aria-selected', 'false');
-        techBtn.textContent = '专业';
-        techBtn.addEventListener('click', () => {
-          if (!activeCardState || activeCardState.depth === 'technical') return;
-          showCard(
-            activeCardState.term,
-            activeCardState.contextSnippet,
-            activeCardState.range,
-            'technical'
-          );
-        });
-
-        depthRow.append(plainBtn, techBtn);
-
-        const desc = document.createElement('p');
-        desc.className = 'tt-desc';
-
-        const ctxBox = document.createElement('div');
-        ctxBox.className = 'tt-context';
-        const ctxLabel = document.createElement('span');
-        ctxLabel.className = 'tt-label';
-        ctxLabel.textContent = '原文语境';
-        const ctxText = document.createElement('p');
-        ctxText.className = 'tt-context-text';
-        ctxBox.append(ctxLabel, ctxText);
-
-        const previewDetails = document.createElement('details');
-        previewDetails.className = 'tt-prompt-preview';
-        previewDetails.hidden = true;
-        const previewSummary = document.createElement('summary');
-        previewSummary.textContent = '查看发给模型的最小上下文';
-        const previewPre = document.createElement('pre');
-        previewDetails.append(previewSummary, previewPre);
-
-        const sourcesWrap = document.createElement('div');
-        sourcesWrap.className = 'tt-sources';
-        sourcesWrap.hidden = true;
-        const sourcesLabel = document.createElement('span');
-        sourcesLabel.className = 'tt-label';
-        sourcesLabel.textContent = '权威信源';
-        const sourcesList = document.createElement('div');
-        sourcesList.className = 'tt-sources-list';
-        sourcesWrap.append(sourcesLabel, sourcesList);
-
-        const actions = document.createElement('div');
-        actions.className = 'tt-actions';
-
-        const searchBtn = document.createElement('button');
-        searchBtn.type = 'button';
-        searchBtn.className = 'tt-btn tt-btn-primary';
-        searchBtn.textContent = '组内搜索深挖';
-        searchBtn.addEventListener('click', () => {
-          if (!activeCardState) return;
-          void chrome.runtime.sendMessage({
-            type: 'TERM_SEARCH_OPEN',
-            term: activeCardState.term,
-            contextSnippet: activeCardState.contextSnippet,
-            sourceUrl: activeCardState.anchor.canonicalUrl,
-            sourceTitle: activeCardState.anchor.title,
-            anchorScopeId: activeCardState.anchor.scopeId,
-            isMultiTopicFeed: activeCardState.anchor.isMultiTopicFeed,
-            mode: 'search',
-          });
-          hideCard();
-        });
-
-        const openPanelBtn = document.createElement('button');
-        openPanelBtn.type = 'button';
-        openPanelBtn.className = 'tt-btn';
-        openPanelBtn.textContent = '打开思维链';
-        openPanelBtn.addEventListener('click', () => {
-          // Zero await to preserve user gesture for chrome.sidePanel.open().
-          void chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
-        });
-
-        actions.append(searchBtn, openPanelBtn);
-
-        const noteBtn = document.createElement('button');
-        noteBtn.type = 'button';
-        noteBtn.className = 'tt-note-btn';
-        noteBtn.textContent = '记为本页注脚';
-        noteBtn.addEventListener('click', () => {
-          if (!activeCardState) return;
-          const explanation =
-            activeCardState.explanation || desc.textContent || activeCardState.term;
-          const selector = captureTextQuoteSelector(
-            activeCardState.range,
-            document.body
-          );
-          const savedRange = activeCardState.range.cloneRange();
-          const savedLookup: TermLookup = {
-            id: `local-${Date.now()}`,
-            term: activeCardState.term,
-            contextSnippet: activeCardState.contextSnippet,
-            explanation,
-            engine: activeCardState.engine ?? 'wiki_mdn',
-            sources: activeCardState.sources,
-            selector: selector ?? undefined,
-            timestamp: Date.now(),
-          };
-          void chrome.runtime.sendMessage({
-            type: 'TERM_NOTE_SAVE',
-            term: activeCardState.term,
-            contextSnippet: activeCardState.contextSnippet,
-            explanation,
-            url: activeCardState.anchor.canonicalUrl,
-            title: activeCardState.anchor.title,
-            engine: activeCardState.engine,
-            sources: activeCardState.sources,
-            selector: selector ?? undefined,
-            anchorScopeId: activeCardState.anchor.scopeId,
-            isMultiTopicFeed: activeCardState.anchor.isMultiTopicFeed,
-          });
-          savedNoteMatches.push({
-            term: savedLookup.term,
-            normalizedTerm: savedLookup.term.toLowerCase(),
-            range: savedRange,
-            block: rangeAnchorElement(savedRange),
-            scopeId: 'saved-note',
-            savedLookup,
-          });
-          refreshHighlightRegistry();
-          noteBtn.disabled = true;
-          noteBtn.textContent = '已记入本页思维链注脚';
-        });
-
-        const secondaryRow = document.createElement('div');
-        secondaryRow.className = 'tt-secondary-actions';
-
-        const knownBtn = document.createElement('button');
-        knownBtn.type = 'button';
-        knownBtn.className = 'tt-known-btn';
-        knownBtn.textContent = '已掌握';
-        knownBtn.addEventListener('click', () => {
-          if (!activeCardState) return;
-          const term = activeCardState.term;
-          const norm = term.trim().toLowerCase();
-          knownTerms.add(norm);
-          blindSpotTerms.delete(norm);
-          matches = matches.filter((m) => m.normalizedTerm !== norm);
-          refreshHighlightRegistry();
-          void chrome.runtime.sendMessage({
-            type: 'TERM_MASTERY_SET',
-            term,
-            status: 'known',
-          });
-          knownBtn.disabled = true;
-          knownBtn.textContent = '已懂';
-        });
-
-        secondaryRow.append(noteBtn, knownBtn);
-
-        card.append(
-          head,
-          depthRow,
-          desc,
-          ctxBox,
-          previewDetails,
-          sourcesWrap,
-          actions,
-          secondaryRow
-        );
-        container.append(card);
-
-        cardEl = card;
-        titleEl = title;
-        sourceEl = source;
-        descEl = desc;
-        contextEl = ctxText;
-        previewWrapEl = previewDetails;
-        previewPreEl = previewPre;
-        sourcesWrapEl = sourcesWrap;
-        sourcesListEl = sourcesList;
-        noteBtnEl = noteBtn;
-        knownBtnEl = knownBtn;
-        depthPlainBtnEl = plainBtn;
-        depthTechBtnEl = techBtn;
-
-        return card;
-      },
-      onRemove(card) {
-        card?.remove();
-      },
+      onMount: (container) => cardUi.mount(container),
+      onRemove: (card) => card?.remove(),
     });
-
     ui.mount();
 
     const mountAdapter = (): void => {
@@ -955,7 +390,7 @@ export default defineContentScript({
         reanchorRetryTimer = null;
       }
       scannedLengthByBlock = new WeakMap<Element, number>();
-      hideCard();
+      cardUi.hide();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
@@ -985,14 +420,14 @@ export default defineContentScript({
 
     mountAdapter();
 
-    const isEventInsideCard = (e: Event): boolean => {
-      const path = e.composedPath();
-      return path.some(
-        (target) =>
-          target instanceof Element &&
-          target.tagName.toLowerCase() === SHADOW_UI_NAME
-      );
-    };
+    const isEventInsideCard = (e: Event): boolean =>
+      e
+        .composedPath()
+        .some(
+          (target) =>
+            target instanceof Element &&
+            target.tagName.toLowerCase() === SHADOW_UI_NAME
+        );
 
     const reportLinkIntent = (e: MouseEvent): void => {
       if (isEventInsideCard(e)) return;
@@ -1020,7 +455,10 @@ export default defineContentScript({
       void chrome.runtime.sendMessage({
         type: 'LINK_CLICK_INTENT',
         href,
-        anchorText: (anchorEl.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        anchorText: (anchorEl.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 60),
         contextSnippet,
         sourceUrl: anchorIdentity.canonicalUrl,
         sourceTitle: anchorIdentity.title,
@@ -1032,8 +470,7 @@ export default defineContentScript({
     const onPointerDownCapture = (e: PointerEvent): void => {
       if (e.button !== 0 || isEventInsideCard(e) || !highlightEnabled) return;
       if (!adapter?.shouldInterceptClick(e)) return;
-      const hit = hitTestTermRanges(e.clientX, e.clientY, matches);
-      if (hit) {
+      if (hitTestTermRanges(e.clientX, e.clientY, matches)) {
         e.stopImmediatePropagation();
       }
     };
@@ -1043,7 +480,11 @@ export default defineContentScript({
       reportLinkIntent(e);
 
       const target = e.target as Element | null;
-      if (target?.closest('a, button, input, textarea, select, [contenteditable="true"]')) {
+      if (
+        target?.closest(
+          'a, button, input, textarea, select, [contenteditable="true"]'
+        )
+      ) {
         return;
       }
 
@@ -1051,7 +492,7 @@ export default defineContentScript({
       if (sel.length >= 2) return;
 
       if (!highlightEnabled) {
-        hideCard();
+        cardUi.hide();
         return;
       }
 
@@ -1060,7 +501,7 @@ export default defineContentScript({
         ...matches,
       ]) as ScopedTermMatch | null;
       if (!hit) {
-        hideCard();
+        cardUi.hide();
         return;
       }
 
@@ -1070,38 +511,41 @@ export default defineContentScript({
       }
 
       if (hit.savedLookup) {
-        showSavedNoteCard(hit.savedLookup, hit.range);
+        cardUi.showSavedNote(hit.savedLookup, hit.range);
         return;
       }
 
       const context = adapter
         ? adapter.extractRichContext(hit.range)
         : extractSentenceContext(hit.range, 200);
-      showCard(hit.term, context, hit.range);
+      cardUi.show(hit.term, context, hit.range);
     };
 
     const onAuxClickCapture = (e: MouseEvent): void => {
-      if (e.button === 1) {
-        reportLinkIntent(e);
-      }
+      if (e.button === 1) reportLinkIntent(e);
     };
 
     const onMouseUp = (e: MouseEvent): void => {
       if (isEventInsideCard(e)) return;
       const target = e.target as Element | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-
-      const selection = window.getSelection();
-      const text = selection?.toString().trim() ?? '';
-      if (text.length < 2 || text.length > 24 || !selection || selection.rangeCount === 0) {
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) {
         return;
       }
-
+      const selection = window.getSelection();
+      const text = selection?.toString().trim() ?? '';
+      if (
+        text.length < 2 ||
+        text.length > 24 ||
+        !selection ||
+        selection.rangeCount === 0
+      ) {
+        return;
+      }
       const range = selection.getRangeAt(0).cloneRange();
       const context = adapter
         ? adapter.extractRichContext(range)
         : extractSentenceContext(range, 200);
-      showCard(text, context, range);
+      cardUi.show(text, context, range);
     };
 
     const onPointerMove = (e: PointerEvent): void => {
@@ -1124,13 +568,13 @@ export default defineContentScript({
         const context = adapter
           ? adapter.extractRichContext(hit.range)
           : extractSentenceContext(hit.range, 200);
-        showCard(hit.term, context, hit.range);
+        cardUi.show(hit.term, context, hit.range);
       }, 450);
     };
 
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && activeCardState) {
-        hideCard();
+      if (e.key === 'Escape' && cardUi.isOpen()) {
+        cardUi.hide();
       }
     };
 
@@ -1150,7 +594,7 @@ export default defineContentScript({
       if (msg.type === 'TOGGLE_HIGHLIGHTS') {
         highlightEnabled = !highlightEnabled;
         if (!highlightEnabled) {
-          hideCard();
+          cardUi.hide();
           CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
           CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
           CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
@@ -1201,7 +645,7 @@ export default defineContentScript({
       document.removeEventListener('keydown', onKeyDown);
       window.navigation?.removeEventListener('navigatesuccess', onNavigateSuccess);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
-      hideCard();
+      cardUi.hide();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);

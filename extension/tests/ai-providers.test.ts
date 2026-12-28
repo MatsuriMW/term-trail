@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { streamAnthropicMessages } from '../src/ai/providers/anthropic';
-import { BuiltInNanoSessionManager } from '../src/ai/providers/builtin-nano';
+import {
+  BuiltInNanoSessionManager,
+  NANO_LANGUAGE_OPTIONS,
+  checkNanoAvailability,
+  formatNanoDownloadError,
+} from '../src/ai/providers/builtin-nano';
 import { streamGeminiGenerate } from '../src/ai/providers/gemini-api';
 import { streamOpenAiCompatibleChat } from '../src/ai/providers/openai-compatible';
 import { parseSseStream } from '../src/ai/sse-parser';
@@ -183,5 +188,50 @@ describe('BuiltInNanoSessionManager', () => {
 
     manager.dispose();
     expect(destroy).toHaveBeenCalled();
+  });
+
+  it('uses supported output language en (never zh), retries bare create on NotSupportedError, and formats errors clearly', async () => {
+    const availability = vi.fn(async () => 'downloadable' as const);
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Unsupported language config'), {
+          name: 'NotSupportedError',
+        })
+      )
+      .mockResolvedValueOnce({
+        prompt: async () => 'ok',
+        destroy: vi.fn(),
+      });
+
+    (globalThis as { LanguageModel?: unknown }).LanguageModel = {
+      availability,
+      create,
+    };
+
+    expect(await checkNanoAvailability(1000)).toBe('downloadable');
+    expect(availability).toHaveBeenCalledWith(NANO_LANGUAGE_OPTIONS);
+    expect(NANO_LANGUAGE_OPTIONS.expectedOutputs[0]?.languages).toEqual(['en']);
+    expect(NANO_LANGUAGE_OPTIONS.expectedOutputs[0]?.languages).not.toContain('zh');
+
+    const manager = new BuiltInNanoSessionManager();
+    expect(await manager.downloadWithGesture()).toBe(true);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[0]?.[0]).toMatchObject(NANO_LANGUAGE_OPTIONS);
+    expect(create.mock.calls[1]?.[0]).not.toHaveProperty('expectedOutputs');
+
+    expect(
+      formatNanoDownloadError(
+        Object.assign(new Error('gesture required'), { name: 'NotAllowedError' })
+      )
+    ).toContain('用户手势');
+    expect(
+      formatNanoDownloadError(
+        Object.assign(new Error('bad lang'), { name: 'NotSupportedError' })
+      )
+    ).toContain('NotSupportedError: bad lang');
+    expect(formatNanoDownloadError(new Error('Disk almost full'))).toContain(
+      'Disk almost full'
+    );
   });
 });
