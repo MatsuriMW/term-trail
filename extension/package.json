@@ -15,7 +15,8 @@
   },
   "dependencies": {
     "defuddle": "^0.19.13",
-    "dexie": "^4.4.7"
+    "dexie": "^4.4.7",
+    "pdfjs-dist": "^5.4.624"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",

@@ -74,6 +74,36 @@ describe('MV3 manifest & v1.3 red-line guards', () => {
         expect(builtJs).not.toContain('generativelanguage.googleapis.com');
         expect(builtJs).not.toContain('anthropic-dangerous-direct-browser-access');
         expect(builtJs).not.toContain('termTrailAiSettings');
+        expect(builtJs).not.toContain('pdf.worker');
+        expect(builtJs).not.toContain('pdfjsLib');
+      }
+    }
+  });
+
+  it('bundles pdf.worker.min.mjs locally with zero CDN references and keeps pdfjs out of Service Worker', () => {
+    const workerPath = resolve(OUTPUT_DIR, 'pdf.worker.min.mjs');
+    expect(existsSync(workerPath)).toBe(true);
+
+    const bgPath = resolve(OUTPUT_DIR, 'background.js');
+    if (existsSync(bgPath)) {
+      const bgJs = readFileSync(bgPath, 'utf8');
+      expect(bgJs).not.toContain('pdf.worker');
+      expect(bgJs).not.toContain('getDocument');
+    }
+
+    const forbiddenCdns = [
+      'cdnjs.cloudflare.com',
+      'unpkg.com',
+      'cdn.jsdelivr.net',
+      'esm.sh',
+      'fonts.googleapis.com',
+    ];
+    for (const file of ['sidepanel.html', 'options.html']) {
+      const full = resolve(OUTPUT_DIR, file);
+      if (!existsSync(full)) continue;
+      const html = readFileSync(full, 'utf8');
+      for (const cdn of forbiddenCdns) {
+        expect(html).not.toContain(cdn);
       }
     }
   });

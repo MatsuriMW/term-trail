@@ -5,6 +5,7 @@ import { selectSiteAdapter } from '../../adapters/registry';
 import {
   TERM_HIGHLIGHT_ACTIVE_NAME,
   TERM_HIGHLIGHT_NAME,
+  TERM_HIGHLIGHT_NOTE_NAME,
   injectHighlightStyles,
   removeHighlightStyles,
 } from '../../shared/highlight-style';
@@ -16,8 +17,14 @@ import type {
   StreamPortEvent,
   SwToContentMessage,
   TermEngine,
+  TermLookup,
+  TermSource,
   TermStreamRequest,
 } from '../../shared/models';
+import {
+  captureTextQuoteSelector,
+  resolveTextQuoteSelector,
+} from '../../shared/text-quote-anchor';
 import {
   extractSentenceContext,
   hitTestTermRanges,
@@ -38,11 +45,14 @@ interface ActiveCardState {
   range: Range;
   anchor: AnchorIdentity;
   requestId: string;
+  engine?: TermEngine;
+  sources?: TermSource[];
 }
 
 interface ScopedTermMatch extends ScannedTermMatch {
   block: Element;
   scopeId: string;
+  savedLookup?: TermLookup;
 }
 
 function formatEngineLabel(
@@ -118,8 +128,10 @@ export default defineContentScript({
     let adapter: SiteAdapter | null = null;
     let stopObserver: (() => void) | null = null;
     let matches: ScopedTermMatch[] = [];
+    let savedNoteMatches: ScopedTermMatch[] = [];
     let scannedLengthByBlock = new WeakMap<Element, number>();
     let streamPort: chrome.runtime.Port | null = null;
+    let reportedSummaryUrls = new Set<string>();
 
     try {
       const stored = await chrome.storage.local.get(SETTINGS_KEY_HOVER);
@@ -170,14 +182,86 @@ export default defineContentScript({
     const refreshHighlightRegistry = (): void => {
       if (!CSS.highlights || typeof Highlight !== 'function') return;
       matches = matches.filter((m) => m.range.startContainer.isConnected);
-      if (!highlightEnabled || matches.length === 0) {
+      savedNoteMatches = savedNoteMatches.filter(
+        (m) => m.range.startContainer.isConnected
+      );
+      if (!highlightEnabled) {
         CSS.highlights.delete(TERM_HIGHLIGHT_NAME);
+        CSS.highlights.delete(TERM_HIGHLIGHT_NOTE_NAME);
         return;
       }
-      CSS.highlights.set(
-        TERM_HIGHLIGHT_NAME,
-        new Highlight(...matches.map((m) => m.range))
-      );
+      if (matches.length === 0) {
+        CSS.highlights.delete(TERM_HIGHLIGHT_NAME);
+      } else {
+        CSS.highlights.set(
+          TERM_HIGHLIGHT_NAME,
+          new Highlight(...matches.map((m) => m.range))
+        );
+      }
+      if (savedNoteMatches.length === 0) {
+        CSS.highlights.delete(TERM_HIGHLIGHT_NOTE_NAME);
+      } else {
+        CSS.highlights.set(
+          TERM_HIGHLIGHT_NOTE_NAME,
+          new Highlight(...savedNoteMatches.map((m) => m.range))
+        );
+      }
+    };
+
+    const reanchorSavedLookups = async (): Promise<void> => {
+      const targetUrl = location.href;
+      try {
+        const resp = (await chrome.runtime.sendMessage({
+          type: 'PAGE_SAVED_LOOKUPS_REQUEST',
+          url: targetUrl,
+        })) as { ok?: boolean; lookups?: TermLookup[] };
+        if (location.href !== targetUrl || !resp?.ok || !Array.isArray(resp.lookups)) {
+          return;
+        }
+        const resolved: ScopedTermMatch[] = [];
+        for (const lookup of resp.lookups) {
+          if (!lookup.selector) continue;
+          const range = resolveTextQuoteSelector(lookup.selector, document.body);
+          if (!range || !range.startContainer.isConnected) continue;
+          resolved.push({
+            term: lookup.term,
+            normalizedTerm: lookup.term.toLowerCase(),
+            range,
+            block: rangeAnchorElement(range),
+            scopeId: 'saved-note',
+            savedLookup: lookup,
+          });
+        }
+        savedNoteMatches = resolved;
+        refreshHighlightRegistry();
+      } catch {
+        // Ignore if background is unavailable.
+      }
+    };
+
+    const reportPageSummaryIfNeeded = (): void => {
+      if (!adapter || adapter.id !== 'generic') return;
+      const anchor = adapter.resolveAnchorIdentity(document.body);
+      const urlKey = anchor.canonicalUrl || location.href;
+      if (reportedSummaryUrls.has(urlKey)) return;
+      const roots = adapter.getReadableRoots();
+      const rawText = (roots.length > 0 ? roots : [document.body])
+        .map((el) => el.textContent ?? '')
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 1200);
+      if (rawText.length < 80) return;
+      reportedSummaryUrls.add(urlKey);
+      void chrome.runtime
+        .sendMessage({
+          type: 'PAGE_SUMMARY_REPORT',
+          url: urlKey,
+          title: anchor.title,
+          summary: rawText,
+          anchorScopeId: anchor.scopeId,
+        })
+        .catch(() => {});
     };
 
     const syncAdapterHighlights = (): void => {
@@ -344,6 +428,8 @@ export default defineContentScript({
         if (event.type === 'done') {
           descEl.classList.remove('is-loading');
           activeCardState.explanation = event.fullText || activeCardState.explanation;
+          activeCardState.engine = event.engine;
+          activeCardState.sources = event.sources ?? [];
           descEl.textContent = activeCardState.explanation;
           sourceEl.textContent = formatEngineLabel(
             event.engine,
@@ -386,6 +472,57 @@ export default defineContentScript({
       });
 
       return port;
+    };
+
+    const showSavedNoteCard = (
+      lookup: TermLookup,
+      range: Range
+    ): void => {
+      if (
+        !cardEl ||
+        !titleEl ||
+        !sourceEl ||
+        !descEl ||
+        !contextEl ||
+        !sourcesWrapEl ||
+        !previewWrapEl ||
+        !noteBtnEl
+      ) {
+        return;
+      }
+      const anchor = resolveAnchorForRange(range);
+      activeCardState = {
+        term: lookup.term,
+        contextSnippet: lookup.contextSnippet,
+        explanation: lookup.explanation,
+        depth: defaultDepth,
+        range,
+        anchor,
+        requestId: `saved-${++cardRequestSeq}`,
+        engine: lookup.engine,
+        sources: lookup.sources,
+      };
+      titleEl.textContent = lookup.term;
+      sourceEl.textContent = `已保存注脚 · ${formatEngineLabel(lookup.engine, true)}`;
+      sourceEl.removeAttribute('title');
+      descEl.classList.remove('is-loading');
+      descEl.textContent = lookup.explanation;
+      contextEl.textContent = lookup.contextSnippet || '当前未提取到段落语境。';
+      previewWrapEl.hidden = true;
+      noteBtnEl.disabled = true;
+      noteBtnEl.textContent = '已回标历史注脚';
+      updateDepthButtons(defaultDepth);
+      renderSources(lookup.sources ?? [], lookup.term, lookup.contextSnippet, anchor);
+
+      if (
+        CSS.highlights &&
+        typeof Highlight === 'function' &&
+        range.startContainer.isConnected
+      ) {
+        CSS.highlights.set(TERM_HIGHLIGHT_ACTIVE_NAME, new Highlight(range));
+      }
+      cardEl.hidden = false;
+      positionCard(cardEl, range.getBoundingClientRect());
     };
 
     const showCard = (
@@ -607,6 +744,21 @@ export default defineContentScript({
           if (!activeCardState) return;
           const explanation =
             activeCardState.explanation || desc.textContent || activeCardState.term;
+          const selector = captureTextQuoteSelector(
+            activeCardState.range,
+            document.body
+          );
+          const savedRange = activeCardState.range.cloneRange();
+          const savedLookup: TermLookup = {
+            id: `local-${Date.now()}`,
+            term: activeCardState.term,
+            contextSnippet: activeCardState.contextSnippet,
+            explanation,
+            engine: activeCardState.engine ?? 'wiki_mdn',
+            sources: activeCardState.sources,
+            selector: selector ?? undefined,
+            timestamp: Date.now(),
+          };
           void chrome.runtime.sendMessage({
             type: 'TERM_NOTE_SAVE',
             term: activeCardState.term,
@@ -614,9 +766,21 @@ export default defineContentScript({
             explanation,
             url: activeCardState.anchor.canonicalUrl,
             title: activeCardState.anchor.title,
+            engine: activeCardState.engine,
+            sources: activeCardState.sources,
+            selector: selector ?? undefined,
             anchorScopeId: activeCardState.anchor.scopeId,
             isMultiTopicFeed: activeCardState.anchor.isMultiTopicFeed,
           });
+          savedNoteMatches.push({
+            term: savedLookup.term,
+            normalizedTerm: savedLookup.term.toLowerCase(),
+            range: savedRange,
+            block: rangeAnchorElement(savedRange),
+            scopeId: 'saved-note',
+            savedLookup,
+          });
+          refreshHighlightRegistry();
           noteBtn.disabled = true;
           noteBtn.textContent = '已记入本页思维链注脚';
         });
@@ -661,9 +825,11 @@ export default defineContentScript({
       adapter?.dispose();
       adapter = null;
       matches = [];
+      savedNoteMatches = [];
       scannedLengthByBlock = new WeakMap<Element, number>();
       hideCard();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+      CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
 
       injectHighlightStyles(document);
       let currentUrl: URL;
@@ -679,8 +845,11 @@ export default defineContentScript({
       adapter = nextAdapter;
       stopObserver = nextAdapter.observeDynamicContent(() => {
         syncAdapterHighlights();
+        reportPageSummaryIfNeeded();
       });
       syncAdapterHighlights();
+      void reanchorSavedLookups();
+      reportPageSummaryIfNeeded();
     };
 
     mountAdapter();
@@ -755,7 +924,10 @@ export default defineContentScript({
         return;
       }
 
-      const hit = hitTestTermRanges(e.clientX, e.clientY, matches);
+      const hit = hitTestTermRanges(e.clientX, e.clientY, [
+        ...savedNoteMatches,
+        ...matches,
+      ]) as ScopedTermMatch | null;
       if (!hit) {
         hideCard();
         return;
@@ -764,6 +936,11 @@ export default defineContentScript({
       if (adapter?.shouldInterceptClick(e)) {
         e.preventDefault();
         e.stopImmediatePropagation();
+      }
+
+      if (hit.savedLookup) {
+        showSavedNoteCard(hit.savedLookup, hit.range);
+        return;
       }
 
       const context = adapter
@@ -844,10 +1021,12 @@ export default defineContentScript({
         if (!highlightEnabled) {
           hideCard();
           CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+          CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
         } else if (!adapter) {
           mountAdapter();
         } else {
           syncAdapterHighlights();
+          refreshHighlightRegistry();
         }
       } else if (msg.type === 'SPA_NAVIGATED') {
         handleSpaNavigation(msg.url);
@@ -889,6 +1068,7 @@ export default defineContentScript({
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       hideCard();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+      CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
       removeHighlightStyles(document);
     });
   },

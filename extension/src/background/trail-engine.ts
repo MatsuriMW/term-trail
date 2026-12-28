@@ -4,7 +4,9 @@ import type {
   PendingIntent,
   SwToPanelMessage,
   TermEngine,
+  TermLookup,
   TermSource,
+  TextQuoteSelector,
   ThoughtTrail,
   TrailEdge,
   TrailNode,
@@ -802,6 +804,7 @@ export class TrailEngine {
       title: string;
       engine?: TermEngine;
       sources?: TermSource[];
+      selector?: TextQuoteSelector;
       anchorScopeId?: string;
       isMultiTopicFeed?: boolean;
     }
@@ -818,14 +821,30 @@ export class TrailEngine {
     );
     const termKey = payload.term.trim().toLowerCase();
     const snippetHash = hashText(payload.contextSnippet);
-    const exists = node.lookups.some(
+    const existingIdx = node.lookups.findIndex(
       (lk) =>
         lk.term.trim().toLowerCase() === termKey &&
         hashText(lk.contextSnippet) === snippetHash
     );
-    if (exists) return;
-
     const nowMs = this.now();
+    if (existingIdx >= 0) {
+      const existing = node.lookups[existingIdx]!;
+      if (payload.selector && !existing.selector) {
+        const nextLookups = [...node.lookups];
+        nextLookups[existingIdx] = {
+          ...existing,
+          selector: payload.selector,
+        };
+        await this.db.nodes.update(node.id, {
+          lookups: nextLookups,
+          lastActiveAt: nowMs,
+        });
+        await this.db.trails.update(trail.id, { updatedAt: nowMs });
+        this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: trail.id });
+      }
+      return;
+    }
+
     await this.db.nodes.update(node.id, {
       lookups: [
         ...node.lookups,
@@ -835,6 +854,7 @@ export class TrailEngine {
           contextSnippet: payload.contextSnippet.trim().slice(0, 200),
           explanation: payload.explanation.trim(),
           engine: payload.engine ?? 'wiki_mdn',
+          selector: payload.selector,
           sources: payload.sources,
           timestamp: nowMs,
         },
@@ -843,6 +863,81 @@ export class TrailEngine {
     });
     await this.db.trails.update(trail.id, { updatedAt: nowMs });
     this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: trail.id });
+  }
+
+  async getSavedLookupsForUrl(
+    url: string,
+    anchorScopeId?: string
+  ): Promise<TermLookup[]> {
+    const normalized = normalizeUrl(url);
+    if (!normalized) return [];
+
+    const matchedNodes = await this.db.nodes
+      .where('normalizedUrl')
+      .equals(normalized)
+      .toArray();
+    const filtered =
+      anchorScopeId && anchorScopeId !== 'page'
+        ? matchedNodes.filter(
+            (n) => !n.anchorScopeId || n.anchorScopeId === anchorScopeId
+          )
+        : matchedNodes;
+
+    const seen = new Set<string>();
+    const results: TermLookup[] = [];
+    for (const node of filtered) {
+      for (const lookup of node.lookups) {
+        if (!lookup.selector) continue;
+        const key = `${lookup.term.toLowerCase()}::${lookup.selector.exact}::${lookup.selector.prefix}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push(lookup);
+      }
+    }
+    return results;
+  }
+
+  async updateNodePageSummary(params: {
+    tabId?: number;
+    nodeId?: string;
+    url: string;
+    summary: string;
+    anchorScopeId?: string;
+  }): Promise<boolean> {
+    const trimmed = params.summary.replace(/\s+/g, ' ').trim().slice(0, 1500);
+    if (!trimmed) return false;
+
+    let targetNode: TrailNode | undefined;
+    if (params.nodeId) {
+      targetNode = await this.db.nodes.get(params.nodeId);
+    }
+    if (!targetNode && params.tabId !== undefined) {
+      const session = await this.sessionStore.read();
+      const mapped = session.tabToNode[params.tabId];
+      if (mapped) {
+        targetNode = await this.db.nodes.get(mapped.nodeId);
+      }
+    }
+    if (!targetNode && params.anchorScopeId && params.anchorScopeId !== 'page') {
+      targetNode = await this.db.nodes
+        .where('anchorScopeId')
+        .equals(params.anchorScopeId)
+        .first();
+    }
+    if (!targetNode && params.url) {
+      const normalized = normalizeUrl(params.url);
+      targetNode = await this.db.nodes
+        .where('normalizedUrl')
+        .equals(normalized)
+        .first();
+    }
+    if (!targetNode) return false;
+
+    await this.db.nodes.update(targetNode.id, {
+      pageSummary: trimmed,
+      lastActiveAt: this.now(),
+    });
+    return true;
   }
 
   async addTakeaway(

@@ -1,11 +1,13 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  askTrailWithRouter,
   disambiguateSearchQuery,
+  generateTrailConvergenceReport,
   resolveTermWithRouter,
 } from '../src/ai/router';
 import { TermTrailDb } from '../src/shared/db';
-import type { AiSettings } from '../src/shared/models';
+import type { AiSettings, ThoughtTrail, TrailEdge, TrailNode } from '../src/shared/models';
 
 function makeSettings(overrides: Partial<AiSettings> = {}): AiSettings {
   return {
@@ -170,5 +172,87 @@ describe('AI dual-slot router', () => {
     );
     expect(bad.disambiguated).toBe(false);
     expect(bad.searchQuery).toBe('RAG');
+  });
+
+  it('generates convergence report via Deep BYOK, Summarizer fallback, and offline fallback', async () => {
+    const trail: ThoughtTrail = {
+      id: 't-deep',
+      title: 'vLLM 内存机制',
+      rootNodeId: 'n1',
+      color: 'blue',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const nodes: TrailNode[] = [
+      {
+        id: 'n1',
+        trailId: 't-deep',
+        url: 'https://example.com/vllm',
+        normalizedUrl: 'https://example.com/vllm',
+        title: 'vLLM 博客',
+        dwellMs: 18_000,
+        isSearchHub: false,
+        pageSummary: 'PagedAttention reduces KV Cache fragmentation by paging blocks.',
+        lookups: [
+          {
+            id: 'l1',
+            term: 'PagedAttention',
+            contextSnippet: 'PagedAttention pages KV Cache.',
+            explanation: '将 KV Cache 分页管理的注意力算法。',
+            engine: 'wiki_mdn',
+            timestamp: 10,
+          },
+        ],
+        keyTakeaways: ['是否会影响小批量延迟？'],
+        createdAt: 1,
+        lastActiveAt: 2,
+      },
+      {
+        id: 'n2',
+        trailId: 't-deep',
+        url: 'https://example.com/leaf',
+        normalizedUrl: 'https://example.com/leaf',
+        title: '未读完参考页',
+        dwellMs: 6_000,
+        isSearchHub: false,
+        lookups: [],
+        keyTakeaways: [],
+        createdAt: 2,
+        lastActiveAt: 2,
+      },
+    ];
+    const edges: TrailEdge[] = [
+      {
+        id: 'e1',
+        trailId: 't-deep',
+        fromNodeId: 'n1',
+        toNodeId: 'n2',
+        trigger: 'term_search',
+        term: 'PagedAttention',
+        createdAt: 3,
+      },
+    ];
+
+    const sumRes = await generateTrailConvergenceReport(
+      { trail, nodes, edges },
+      {
+        db,
+        settings: makeSettings(),
+        invokeWindowSummarizer: async () => '- 端侧 Summarizer 提炼的核心要点。',
+      }
+    );
+    expect(sumRes.engine).toBe('gemini_nano');
+    expect(sumRes.fullText).toContain('## 因果与思路收敛');
+    expect(sumRes.fullText).toContain('端侧 Summarizer 提炼的核心要点');
+    expect(sumRes.fullText).toContain('## 未解悬念与观点冲突');
+    expect(sumRes.fullText).toContain('[[PagedAttention]]');
+
+    const askOffline = await askTrailWithRouter(
+      { trail, nodes, edges, question: 'PagedAttention 怎么解决碎片？' },
+      { db, settings: makeSettings() }
+    );
+    expect(askOffline.engine).toBe('wiki_mdn');
+    expect(askOffline.fullText).toContain('[vLLM 博客]');
   });
 });

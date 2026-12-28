@@ -1,6 +1,9 @@
 import { defineBackground } from 'wxt/utils/define-background';
+import { hasOriginPermission } from '../ai/origin-permissions';
 import {
+  askTrailWithRouter,
   disambiguateSearchQuery,
+  generateTrailConvergenceReport,
   resolveTermWithRouter,
   testModelSlotConnection,
 } from '../ai/router';
@@ -32,8 +35,21 @@ import type {
   SwToPanelMessage,
   TermLookupResult,
   TermStreamRequest,
+  TrailChatStreamRequest,
 } from '../shared/models';
 import { isIgnoredInternalUrl } from '../shared/url-utils';
+
+const MAX_PDF_BYTES = 25 * 1024 * 1024;
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
 
 export interface BackgroundDeps {
   sidePanelOpen: (options: { windowId: number }) => Promise<void>;
@@ -280,11 +296,106 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
             explanation: msg.explanation,
             url: msg.url,
             title: msg.title,
+            engine: msg.engine,
+            sources: msg.sources,
+            selector: msg.selector,
             anchorScopeId: msg.anchorScopeId,
             isMultiTopicFeed: msg.isMultiTopicFeed,
           }
         )
         .then(() => sendResponse({ ok: true }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'PAGE_SAVED_LOOKUPS_REQUEST' && deps.engine) {
+      void deps.engine
+        .getSavedLookupsForUrl(msg.url, msg.anchorScopeId)
+        .then((lookups) => sendResponse({ ok: true, lookups }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'PAGE_SUMMARY_REPORT' && deps.engine) {
+      void deps.engine
+        .updateNodePageSummary({
+          tabId: sender.tab?.id,
+          url: msg.url,
+          summary: msg.summary,
+          anchorScopeId: msg.anchorScopeId,
+        })
+        .catch(() => {});
+      return false;
+    }
+
+    if (msg.type === 'PANEL_STORE_PAGE_SUMMARY' && deps.engine) {
+      void deps.engine
+        .updateNodePageSummary({
+          nodeId: msg.nodeId,
+          url: msg.url,
+          summary: msg.summary,
+        })
+        .then((updated) => sendResponse({ ok: true, updated }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'PDF_FETCH_BYTES') {
+      void (async () => {
+        const rawUrl = msg.url.trim();
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          return { ok: false, error: '无效的 PDF URL' };
+        }
+
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          const allowed = await hasOriginPermission(rawUrl);
+          if (!allowed) {
+            return {
+              ok: false,
+              needsPermission: true,
+              origin: `${parsed.origin}/*`,
+              error: `尚未授权读取 ${parsed.origin}`,
+            };
+          }
+        } else if (parsed.protocol !== 'file:') {
+          return { ok: false, error: `不支持的 PDF 协议：${parsed.protocol}` };
+        }
+
+        const resp = await fetch(rawUrl, {
+          credentials: parsed.protocol === 'file:' ? 'omit' : 'include',
+        });
+        if (!resp.ok) {
+          return { ok: false, error: `PDF 下载失败（HTTP ${resp.status}）` };
+        }
+        const buffer = await resp.arrayBuffer();
+        if (buffer.byteLength > MAX_PDF_BYTES) {
+          return { ok: false, error: 'PDF 文件超过 25 MB 限制' };
+        }
+        return {
+          ok: true,
+          byteLength: buffer.byteLength,
+          base64: arrayBufferToBase64(buffer),
+        };
+      })()
+        .then((result) => sendResponse(result))
         .catch((err: unknown) =>
           sendResponse({
             ok: false,
@@ -494,6 +605,42 @@ export default defineBackground(() => {
     });
   };
 
+  const invokeWindowSummarizer = (params: {
+    text: string;
+    context?: string;
+    signal?: AbortSignal;
+  }): Promise<string | null> => {
+    const port = nanoBridgePort;
+    if (!port) {
+      return Promise.resolve(null);
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      pendingNanoRequests.set(requestId, {
+        resolve: (res) => resolve(res?.fullText ?? null),
+      });
+
+      const onAbort = (): void => {
+        pendingNanoRequests.delete(requestId);
+        resolve(null);
+      };
+      params.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const req: NanoBridgeRequest = {
+        type: 'NANO_BRIDGE_SUMMARIZE',
+        requestId,
+        text: params.text,
+        context: params.context,
+      };
+      try {
+        port.postMessage(req);
+      } catch {
+        pendingNanoRequests.delete(requestId);
+        resolve(null);
+      }
+    });
+  };
+
   void db.open().catch(() => {});
 
   const listener = createBackgroundMessageListener({
@@ -616,6 +763,107 @@ export default defineBackground(() => {
               promptPreview: result.promptPreview,
               fallbackReason: result.fallbackReason,
             });
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              safePost({
+                type: 'error',
+                requestId: req.requestId,
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
+          } finally {
+            activeControllers.delete(req.requestId);
+          }
+        })();
+      });
+    }
+
+    if (port.name === 'trail-chat-stream') {
+      const activeControllers = new Map<string, AbortController>();
+      let disconnected = false;
+
+      const safePost = (event: StreamPortEvent): void => {
+        if (disconnected) return;
+        try {
+          port.postMessage(event);
+        } catch {
+          disconnected = true;
+        }
+      };
+
+      port.onDisconnect.addListener(() => {
+        disconnected = true;
+        for (const controller of activeControllers.values()) {
+          controller.abort();
+        }
+        activeControllers.clear();
+      });
+
+      port.onMessage.addListener((rawMsg: unknown) => {
+        const req = rawMsg as TrailChatStreamRequest | undefined;
+        if (!req || typeof req !== 'object' || typeof req.requestId !== 'string') {
+          return;
+        }
+        const controller = new AbortController();
+        activeControllers.set(req.requestId, controller);
+
+        void (async () => {
+          try {
+            const [trail, nodes, edges] = await Promise.all([
+              db.trails.get(req.trailId),
+              db.nodes.where('trailId').equals(req.trailId).toArray(),
+              db.edges.where('trailId').equals(req.trailId).toArray(),
+            ]);
+            if (!trail) {
+              safePost({
+                type: 'error',
+                requestId: req.requestId,
+                message: '未找到指定思维链',
+              });
+              return;
+            }
+
+            if (req.type === 'TRAIL_SUMMARY_REQUEST') {
+              const result = await generateTrailConvergenceReport(
+                {
+                  trail,
+                  nodes,
+                  edges,
+                  signal: controller.signal,
+                  onChunk: (delta) =>
+                    safePost({ type: 'chunk', requestId: req.requestId, delta }),
+                },
+                { db, invokeWindowNano, invokeWindowSummarizer }
+              );
+              safePost({
+                type: 'done',
+                requestId: req.requestId,
+                fullText: result.fullText,
+                engine: result.engine,
+                fallbackReason: result.fallbackReason,
+              });
+            } else if (req.type === 'TRAIL_ASK_REQUEST') {
+              const result = await askTrailWithRouter(
+                {
+                  trail,
+                  nodes,
+                  edges,
+                  question: req.question,
+                  history: req.history,
+                  signal: controller.signal,
+                  onChunk: (delta) =>
+                    safePost({ type: 'chunk', requestId: req.requestId, delta }),
+                },
+                { db, invokeWindowNano }
+              );
+              safePost({
+                type: 'done',
+                requestId: req.requestId,
+                fullText: result.fullText,
+                engine: result.engine,
+                fallbackReason: result.fallbackReason,
+              });
+            }
           } catch (err) {
             if (!controller.signal.aborted) {
               safePost({
