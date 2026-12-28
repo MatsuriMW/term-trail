@@ -7,10 +7,71 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <main class="panel">
-      <h1>Term Trail</h1>
-      <p id="db-meta">初始化中…</p>
-    </main>
+    <div class="panel">
+      <header class="panel-header">
+        <div class="header-top">
+          <div class="brand-row">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <h1 class="panel-title">Term Trail</h1>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="mini-btn" id="rename-btn" title="重命名当前思维链与 Tab Group" hidden>
+              重命名
+            </button>
+            <button type="button" class="mini-btn" id="toggle-hl-btn" title="切换当前页术语高亮（Alt+T）">
+              高亮
+            </button>
+          </div>
+        </div>
+
+        <div class="trail-bar" id="trail-bar" hidden>
+          <label class="sr-only" for="trail-select">选择思维链</label>
+          <select id="trail-select" class="trail-select"></select>
+          <span class="panel-count" id="node-count">0 节点</span>
+        </div>
+
+        <form class="rename-form" id="rename-form" hidden>
+          <label class="sr-only" for="rename-input">新名称</label>
+          <input type="text" id="rename-input" class="text-input" maxlength="32" placeholder="输入思维链标题" />
+          <button type="submit" class="mini-btn mini-btn-primary">保存</button>
+          <button type="button" class="mini-btn" id="rename-cancel-btn">取消</button>
+        </form>
+      </header>
+
+      <main class="panel-body" id="panel-body">
+        <div class="empty-state" id="empty-state">
+          <p class="empty-title">还没有活跃的思维链</p>
+          <p class="empty-desc">
+            在文章页面轻点带点状下划线的术语（或划选 2–24 个字），点击「组内搜索深挖」后，这里会实时记录你的探索路径与注脚。
+          </p>
+        </div>
+        <div class="outline-view" id="outline-view" hidden></div>
+      </main>
+
+      <section class="export-drawer" id="export-drawer" hidden aria-label="导出 Markdown 预览">
+        <div class="drawer-head">
+          <strong class="drawer-title">Markdown 导出预览</strong>
+          <button type="button" class="close-btn" id="export-close-btn" aria-label="关闭导出预览">×</button>
+        </div>
+        <pre class="export-pre" id="export-pre"></pre>
+        <div class="drawer-actions">
+          <button type="button" class="footer-btn" id="export-copy-btn">复制</button>
+          <button type="button" class="footer-btn footer-btn-primary" id="export-download-btn">下载 .md</button>
+        </div>
+      </section>
+
+      <footer class="panel-footer">
+        <button type="button" class="footer-btn footer-btn-primary" id="export-btn" disabled>
+          导出 Markdown
+        </button>
+        <label class="hover-toggle" title="默认关闭防误触；开启后在高亮术语上悬停 450ms 自动预览释义">
+          <input type="checkbox" id="hover-preview-checkbox" />
+          <span>悬停预览</span>
+        </label>
+      </footer>
+
+      <p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
+    </div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

@@ -11,7 +11,9 @@ export type AiAvailability =
   | 'unavailable';
 
 export type ExplanationDepth = 'plain' | 'technical';
+
 export type TermEngine = 'gemini_nano' | 'wiki_mdn' | 'byok';
+
 export type TabGroupColor = chrome.tabGroups.TabGroup['color'];
 
 export interface ThoughtTrail {
@@ -95,6 +97,8 @@ export interface PendingIntent {
 export interface SessionHotState {
   tabToNode: Record<number, { trailId: string; nodeId: string }>;
   groupToTrail: Record<number, string>;
+  scopeToTrail?: Record<string, { trailId: string; nodeId: string }>;
+  pendingRedirects?: Record<number, { shortUrl: string; startedAt: number }>;
   activeFocus?: { tabId: number; nodeId: string; enteredAt: number };
   pendingIntents: PendingIntent[];
 }
@@ -151,23 +155,157 @@ export interface LocalUsageStats {
   cacheHits: number;
 }
 
+export interface AnchorIdentity {
+  canonicalUrl: string;
+  title: string;
+  scopeId: string;
+  isMultiTopicFeed?: boolean;
+}
+
 export interface SiteAdapter {
   id: string;
   match(url: URL): boolean;
+  shouldActivate?(): boolean;
   getReadableRoots(): Element[];
   observeDynamicContent(onChange: () => void): () => void;
-  resolveAnchorIdentity(el: Element): {
-    canonicalUrl: string;
-    title: string;
-    scopeId: string;
-  };
+  resolveAnchorIdentity(el: Element): AnchorIdentity;
   extractRichContext(range: Range): string;
   shouldInterceptClick(e: MouseEvent): boolean;
   dispose(): void;
 }
 
 export type ContentToSwMessage =
-  | { type: 'OPEN_SIDE_PANEL' };
+  | {
+      type: 'TERM_LOOKUP_REQUEST';
+      term: string;
+      contextSnippet: string;
+      trailContextTerms?: string[];
+      explanationDepth?: ExplanationDepth;
+      url: string;
+      title: string;
+    }
+  | {
+      type: 'DISAMBIGUATE_QUERY';
+      term: string;
+      contextSnippet: string;
+    }
+  | {
+      type: 'ASK_TRAIL';
+      trailId: string;
+      question: string;
+    }
+  | {
+      type: 'TERM_NOTE_SAVE';
+      term: string;
+      contextSnippet: string;
+      explanation: string;
+      url: string;
+      title: string;
+      anchorScopeId?: string;
+      isMultiTopicFeed?: boolean;
+    }
+  | {
+      type: 'TERM_SEARCH_OPEN';
+      term: string;
+      contextSnippet: string;
+      sourceUrl: string;
+      sourceTitle: string;
+      mode: 'search' | 'direct_ref';
+      targetUrl?: string;
+      anchorScopeId?: string;
+      isMultiTopicFeed?: boolean;
+    }
+  | {
+      type: 'LINK_CLICK_INTENT';
+      href: string;
+      anchorText: string;
+      contextSnippet: string;
+      sourceUrl: string;
+      sourceTitle: string;
+      anchorScopeId?: string;
+      isMultiTopicFeed?: boolean;
+    }
+  | {
+      type: 'TAKEAWAY_ADD';
+      text: string;
+      url: string;
+    }
+  | {
+      type: 'OPEN_SIDE_PANEL';
+    };
+
+export interface TermLookupResult {
+  term: string;
+  explanation: string;
+  engine: TermEngine;
+  sources: TermSource[];
+  primaryRefUrl?: string;
+  cached: boolean;
+  promptPreview?: string;
+  fallbackReason?: string;
+}
+
+export interface PublicAiPreferences {
+  explanationDepth: ExplanationDepth;
+  showPromptPreview: boolean;
+  fastProvider: LlmProviderKind;
+  deepProvider: LlmProviderKind;
+}
+
+export interface TermStreamRequest {
+  type: 'TERM_STREAM_REQUEST';
+  requestId: string;
+  term: string;
+  contextSnippet: string;
+  explanationDepth?: ExplanationDepth;
+  url: string;
+  title: string;
+  anchorScopeId?: string;
+  isMultiTopicFeed?: boolean;
+}
+
+export interface NanoBridgeRequest {
+  type: 'NANO_BRIDGE_PROMPT';
+  requestId: string;
+  systemPrompt: string;
+  userPrompt: string;
+  responseConstraint?: Record<string, unknown>;
+}
+
+export type NanoBridgeResponse =
+  | { type: 'chunk'; requestId: string; delta: string }
+  | { type: 'done'; requestId: string; fullText: string }
+  | { type: 'error'; requestId: string; message: string };
+
+export type OptionsToSwMessage =
+  | {
+      type: 'AI_TEST_CONNECTION';
+      slot: ModelSlotConfig;
+    }
+  | {
+      type: 'AI_GET_PUBLIC_PREFS';
+    };
+
+export type PanelToSwMessage =
+  | {
+      type: 'PANEL_FOCUS_OR_RESTORE_NODE';
+      trailId: string;
+      nodeId: string;
+    }
+  | {
+      type: 'PANEL_ADD_TAKEAWAY';
+      trailId: string;
+      nodeId: string;
+      text: string;
+    }
+  | {
+      type: 'PANEL_RENAME_TRAIL';
+      trailId: string;
+      title: string;
+    }
+  | {
+      type: 'PANEL_TOGGLE_HIGHLIGHTS';
+    };
 
 export type M0DiagnosticMessage =
   | { type: 'M0_SESSION_GET' }
@@ -180,16 +318,40 @@ export type M0DiagnosticMessage =
     }
   | { type: 'M0_DB_COUNTS' };
 
-export type IncomingSwMessage = ContentToSwMessage | M0DiagnosticMessage;
+export type IncomingSwMessage =
+  | ContentToSwMessage
+  | PanelToSwMessage
+  | OptionsToSwMessage
+  | M0DiagnosticMessage;
 
 export type SwToContentMessage =
   | { type: 'TOGGLE_HIGHLIGHTS' }
-  | { type: 'RUN_HIGHLIGHT_DEMO' }
-  | { type: 'SPA_NAVIGATED'; url: string };
+  | { type: 'SPA_NAVIGATED'; url: string }
+  | {
+      type: 'SETTINGS_UPDATED';
+      hoverPreview?: boolean;
+      publicAiPrefs?: PublicAiPreferences;
+    };
+
+export type StreamPortEvent =
+  | { type: 'chunk'; requestId: string; delta: string }
+  | {
+      type: 'done';
+      requestId: string;
+      fullText: string;
+      engine?: TermEngine;
+      sources?: TermSource[];
+      cached?: boolean;
+      promptPreview?: string;
+      fallbackReason?: string;
+      usage?: { inputTokens: number; outputTokens: number };
+    }
+  | { type: 'error'; requestId: string; message: string };
 
 export type SwToPanelMessage =
   | { type: 'TRAIL_UPDATED'; trailId: string }
   | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; nodeId?: string }
+  | { type: 'AI_STATUS_CHANGED'; state: AiAvailability }
   | { type: 'SIDE_PANEL_VISIBILITY'; open: boolean };
 
 export type TermTrailDbTableCounts = {
