@@ -52,7 +52,6 @@ export interface BackgroundDeps {
 export function isExtensionPageSender(
   sender: chrome.runtime.MessageSender
 ): boolean {
-  if (!sender.tab) return true;
   if (
     typeof chrome !== 'undefined' &&
     chrome.runtime?.id &&
@@ -61,6 +60,7 @@ export function isExtensionPageSender(
   ) {
     return false;
   }
+  if (!sender.tab) return true;
   const url = sender.url ?? '';
   if (
     typeof chrome !== 'undefined' &&

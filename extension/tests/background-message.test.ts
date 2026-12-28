@@ -188,6 +188,23 @@ describe('Background message contract', () => {
       } as chrome.runtime.MessageSender)
     ).toBe(false);
 
+    const origChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      runtime: {
+        id: 'own-ext-id',
+        getURL: (p: string) => `chrome-extension://own-ext-id/${p}`,
+      },
+    };
+    try {
+      expect(
+        isExtensionPageSender({
+          id: 'other-ext-id',
+        } as chrome.runtime.MessageSender)
+      ).toBe(false);
+    } finally {
+      (globalThis as { chrome?: unknown }).chrome = origChrome;
+    }
+
     const listener = createBackgroundMessageListener({
       sidePanelOpen: vi.fn().mockResolvedValue(undefined),
       sessionStore: createMemoryStore(),

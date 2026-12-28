@@ -50,7 +50,10 @@ export function isExcludedTrailUrl(rawUrl: string | undefined): boolean {
   } catch {
     return true;
   }
-  if (parsed.protocol === 'file:' && /\.pdf($|[?#])/i.test(rawUrl)) {
+  if (
+    parsed.protocol === 'file:' &&
+    parsed.pathname.toLowerCase().endsWith('.pdf')
+  ) {
     return false;
   }
   return isExcludedUrl(rawUrl);

@@ -739,6 +739,7 @@ describe('Tab group orchestrator & TrailEngine', () => {
     expect(isExcludedTrailUrl('https://my.1password.com/vault')).toBe(true);
     expect(isExcludedTrailUrl('chrome://extensions')).toBe(true);
     expect(isExcludedTrailUrl('file:///tmp/paper.pdf')).toBe(false);
+    expect(isExcludedTrailUrl('file:///tmp/paper.pdf   ')).toBe(false);
     expect(isExcludedTrailUrl('file:///tmp/notes.html')).toBe(true);
 
     const env = createFakeChromeEnv();
