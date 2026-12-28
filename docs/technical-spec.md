@@ -379,7 +379,7 @@ export interface LocalUsageStats {
    - **完全不修改宿主 DOM 树**，避免破坏 React / Vue / Next.js 水合状态与虚拟滚动。
 4. **命中检测、防误触与手动划词兜底**：
    - 默认采用**轻点触发**（避免 Wiseone 悬停即弹在滚动网页时频繁误触）；提供可选「悬停 450ms 延迟预览」开关。
-   - 优先调用 Chrome 140+ 原生的 `CSS.highlights.highlightsFromPoint(e.clientX, e.clientY)`，支持常规 DOM 与 Shadow DOM；拖拽选中 `2–24` 字符文本走同一套释义卡。
+   - 优先调用 Chrome 140+ 原生的 `CSS.highlights.highlightsFromPoint(e.clientX, e.clientY)`，支持常规 DOM 与 Shadow DOM；手动划选 `2–24` 字符默认**关闭自动弹出**（防误触），关闭时按住 `Option/Alt` 划词可临时呼出，并在侧栏底部与设置页提供同步的「划词」开关。
 5. **WXT 悬浮卡样式隔离与权威信源**：
    - 悬浮卡片（固定宽 `312px`）使用 WXT 标准 `createShadowRootUi`（`cssInjectionMode: 'ui'`，WXT 默认 `mode: 'open'` 已实现样式双向隔离，避免与 WXT 生命周期对抗）；卡片内部样式**全部使用整像素 `px`、禁用 `rem`**（防止宿主站点改写 `html { font-size }` 导致卡片缩放崩坏）。
    - 卡片展示语境化 2 句解释 + **权威信源列表**（Wikipedia / MDN / arXiv 等）+ 默认搜索引擎深挖入口。
@@ -465,6 +465,7 @@ export async function openTermSearchInGroup(params: {
 ```
 
 - **组命名规则**：首次建组取「根文章主题关键词（≤ 18 字符）」或首个触发术语；支持用户在侧栏重命名后同步回写 `chrome.tabGroups.update`。
+- **检索后置词**：所有 `mode: 'search'` 深挖（高亮词、划词、侧栏 PDF）在消歧后统一追加可配置后置词（默认 `什么意思`，在设置页可编辑或清空恢复原词搜索），自动去重且不污染 `term`、组名与思维链标题。
 - **组配色规则**：从 Chrome 9 色中轮换分配低刺眼色（优先 `blue / cyan / green / purple / orange`），避免默认全灰难以区分并行调研主题。
 
 ### 机制 C：跨网站浏览思维链归因状态机
@@ -644,6 +645,7 @@ term-trail/
     │   ├── background/
     │   │   ├── message-router.ts    # runtime.onMessage 分发与 isExtensionPageSender 守卫
     │   │   ├── port-handlers.ts     # nano-window-bridge / term-stream / trail-chat-stream 端口管理
+    │   │   ├── search-deep-dive.ts  # 统一消歧、检索后置词与组内深挖编排入口
     │   │   ├── tab-group-orchestrator.ts # Tab Groups 安全编排与占位页重试
     │   │   └── trail-engine.ts      # 思维链领域引擎（含 isExcludedTrailUrl 隐私拦截）
     │   ├── content/
@@ -669,7 +671,8 @@ term-trail/
     │   │   ├── registry.ts          # 适配器调度
     │   │   └── pdf.ts               # Side Panel Window 懒加载 pdfjs-dist 文本层提取
     │   └── shared/
-    │       ├── constants.ts         # 共享持久化键（SETTINGS_KEY_HOVER）
+    │       ├── constants.ts         # 共享持久化键（SETTINGS_KEY_HOVER / SELECTION_POPUP / SEARCH_SUFFIX）
+    │       ├── interaction-prefs.ts # 划词触发门控与搜索后置词归一化/去重
     │       ├── models.ts            # 全量类型与消息契约（DIAG_*）
     │       ├── db.ts                # Dexie.js v2 六表 + SessionStateMutex + storage.session
     │       ├── highlight-style.ts   # Light DOM 4 层 ::highlight() 注入
@@ -681,7 +684,7 @@ term-trail/
     │       ├── export-markdown.ts   # Mermaid 思维链 Markdown 导出
     │       ├── url-utils.ts         # URL 规范化、搜索页识别、短链识别
     │       └── privacy.ts           # 默认隐私排除域与后台 isExcludedTrailUrl
-    └── tests/                       # 17 个单测/fuzz/manifest 守卫套件
+    └── tests/                       # 18 个单测/fuzz/manifest 守卫套件
 
 ### 6.2 M0–M5 交付与验证总表（2026-12-28）
 

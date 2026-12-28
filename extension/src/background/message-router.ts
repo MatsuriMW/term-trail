@@ -1,5 +1,5 @@
 import { hasOriginPermission } from '../ai/origin-permissions';
-import { disambiguateSearchQuery, type RouterDeps } from '../ai/router';
+import type { RouterDeps } from '../ai/router';
 import type { SessionStore, TermTrailDb, readDbTableCounts } from '../shared/db';
 import { readMasterySnapshot, setTermMasteryStatus } from '../shared/mastery';
 import type {
@@ -11,8 +11,8 @@ import type {
   SwToPanelMessage,
   TermLookupResult,
 } from '../shared/models';
+import { runTermSearchDeepDive } from './search-deep-dive';
 import {
-  openTermSearchInGroup,
   restoreOrFocusNode,
   type TabsOrchestratorApi,
 } from './tab-group-orchestrator';
@@ -36,6 +36,7 @@ export interface BackgroundDeps {
     trailContextTerms?: string[];
   }) => Promise<TermLookupResult>;
   getPublicAiPrefs?: () => Promise<PublicAiPreferences>;
+  getSearchSuffix?: () => Promise<string>;
   testSlotConnection?: (
     slot: ModelSlotConfig
   ) => Promise<{ ok: boolean; latencyMs: number; detail: string }>;
@@ -208,44 +209,47 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'TERM_SEARCH_OPEN' && deps.engine && deps.db && deps.tabsApi) {
-      const sourceTab = sender.tab;
-      if (!sourceTab?.id || sourceTab.windowId === undefined) {
+      const hasTabSender =
+        sender.tab?.id !== undefined && sender.tab.windowId !== undefined;
+      const canQueryActiveTab =
+        isExtensionPageSender(sender) && typeof deps.tabsApi.queryTabs === 'function';
+      if (!hasTabSender && !canQueryActiveTab) {
         sendResponse({ ok: false, error: 'Missing sender tab context' });
         return false;
       }
 
       const runOpen = async () => {
-        const disambig =
-          msg.mode === 'search'
-            ? await disambiguateSearchQuery(
-                {
-                  term: msg.term,
-                  contextSnippet: msg.contextSnippet,
-                  sourceTitle: msg.sourceTitle,
-                },
-                { db: deps.db, invokeWindowNano: deps.invokeWindowNano }
-              )
-            : {
-                searchQuery: msg.term,
-                groupTitle: undefined,
-                disambiguated: false,
-              };
+        let sourceTab = hasTabSender ? sender.tab! : undefined;
+        if (!sourceTab) {
+          const queryInfo: chrome.tabs.QueryInfo =
+            msg.windowId !== undefined
+              ? { active: true, windowId: msg.windowId }
+              : { active: true, currentWindow: true };
+          const [activeTab] = await deps.tabsApi!.queryTabs!(queryInfo);
+          if (activeTab?.id === undefined || activeTab.windowId === undefined) {
+            throw new Error('Missing active tab context');
+          }
+          sourceTab = {
+            id: activeTab.id,
+            windowId: activeTab.windowId,
+            index: activeTab.index,
+            groupId: activeTab.groupId,
+            pinned: activeTab.pinned,
+            url: activeTab.url,
+            title: activeTab.title,
+            favIconUrl: activeTab.favIconUrl,
+          } as chrome.tabs.Tab;
+        }
 
-        return openTermSearchInGroup(
+        return runTermSearchDeepDive(
           {
             db: deps.db!,
             sessionStore: deps.sessionStore,
-            api: deps.tabsApi!,
-            ensureTrailForSourceTab: (tab, url, title, fallbackTerm, options) =>
-              deps.engine!.ensureTrailForSourceTab(
-                tab,
-                url,
-                title,
-                fallbackTerm,
-                options
-              ),
-            broadcastTrailUpdated: (trailId) =>
-              deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId }),
+            tabsApi: deps.tabsApi!,
+            engine: deps.engine!,
+            broadcastToPanels: deps.broadcastToPanels,
+            invokeWindowNano: deps.invokeWindowNano,
+            getSearchSuffix: deps.getSearchSuffix,
           },
           {
             sourceTab: {
@@ -261,8 +265,6 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
             sourceUrl: msg.sourceUrl,
             sourceTitle: msg.sourceTitle,
             term: msg.term,
-            searchQuery: disambig.searchQuery,
-            groupTitle: disambig.disambiguated ? disambig.groupTitle : undefined,
             contextSnippet: msg.contextSnippet,
             mode: msg.mode,
             targetUrl: msg.targetUrl,

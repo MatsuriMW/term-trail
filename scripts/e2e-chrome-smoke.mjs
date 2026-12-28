@@ -259,7 +259,44 @@ async function main() {
     await sp.send('Page.reload', { ignoreCache: true });
     await sleep(800);
 
-    // 4. DAG non-overlap + search filter + mastery view + convergence summary + Ask the Trail
+    // 4. DAG non-overlap + search filter + mastery view + convergence summary + Ask the Trail + default toggles
+    const spDefaults = await sp.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `({
+        hasSelToggle: Boolean(document.getElementById('selection-popup-checkbox')),
+        selChecked: Boolean(document.getElementById('selection-popup-checkbox')?.checked),
+      })`,
+    });
+    if (!spDefaults.result.value.hasSelToggle || spDefaults.result.value.selChecked) {
+      throw new Error(`Side panel selection toggle default check failed: ${JSON.stringify(spDefaults.result.value)}`);
+    }
+
+    const optTarget = await browser.send('Target.createTarget', {
+      url: `chrome-extension://${extId}/options.html`,
+    });
+    const listOpt = await fetchJson(`http://127.0.0.1:${port}/json/list`);
+    const optInfo = listOpt.find((t) => t.id === optTarget.targetId);
+    const opt = new CdpClient(optInfo.webSocketDebuggerUrl);
+    await opt.send('Runtime.enable');
+    await sleep(500);
+    const optDefaults = await opt.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `({
+        selChecked: Boolean(document.getElementById('selection-popup-toggle')?.checked),
+        suffixValue: document.getElementById('search-query-suffix')?.value ?? null,
+      })`,
+    });
+    const optErrs = opt.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
+    opt.close();
+    await browser.send('Target.closeTarget', { targetId: optTarget.targetId });
+    if (
+      optDefaults.result.value.selChecked !== false ||
+      optDefaults.result.value.suffixValue !== '什么意思' ||
+      optErrs > 0
+    ) {
+      throw new Error(`Options defaults check failed: ${JSON.stringify({ optDefaults: optDefaults.result.value, optErrs })}`);
+    }
+
     const uiCheck = await sp.send('Runtime.evaluate', {
       returnByValue: true,
       expression: `(() => {
@@ -408,6 +445,55 @@ async function main() {
       throw new Error(`Live highlight/re-anchor check failed: ${JSON.stringify(hlVal)}`);
     }
 
+    // 6. Selection popup stays closed on plain drag-select, opens on Alt+drag-select, closes on Escape
+    const selCheck = await art.send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const host = document.querySelector('term-trail-card');
+        const card = host?.shadowRoot?.querySelector('.tt-card');
+        const title = host?.shadowRoot?.querySelector('.tt-title');
+        const p = Array.from(document.querySelectorAll('article p')).find((el) =>
+          (el.textContent || '').includes('PagedAttention')
+        );
+        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        let textNode = null;
+        while (walker.nextNode()) {
+          if ((walker.currentNode.nodeValue || '').includes('PagedAttention')) {
+            textNode = walker.currentNode;
+            break;
+          }
+        }
+        const idx = textNode.nodeValue.indexOf('PagedAttention');
+        const range = document.createRange();
+        range.setStart(textNode, idx);
+        range.setEnd(textNode, idx + 'PagedAttention'.length);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+
+        p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, altKey: false }));
+        const hiddenWithoutAlt = card ? card.hidden : null;
+
+        p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, altKey: true }));
+        const hiddenWithAlt = card ? card.hidden : null;
+        const altTitle = title ? title.textContent : null;
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const hiddenAfterEsc = card ? card.hidden : null;
+
+        return { hiddenWithoutAlt, hiddenWithAlt, altTitle, hiddenAfterEsc };
+      })()`,
+    });
+    const selVal = selCheck.result.value;
+    if (
+      selVal.hiddenWithoutAlt !== true ||
+      selVal.hiddenWithAlt !== false ||
+      selVal.altTitle !== 'PagedAttention' ||
+      selVal.hiddenAfterEsc !== true
+    ) {
+      throw new Error(`Selection popup Alt-hold check failed: ${JSON.stringify(selVal)}`);
+    }
+
     const spErrs = sp.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     const artErrs = art.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     if (spErrs > 0 || artErrs > 0) {
@@ -418,7 +504,7 @@ async function main() {
     art.close();
     browser.close();
     console.log(
-      `PASS chrome-e2e (extId=${extId}, tables=6, dag=${uiCheck.result.value.nodeRects}/0-overlap, reanchor=ok, blindspot=ok, exceptions=0)`
+      `PASS chrome-e2e (extId=${extId}, tables=6, dag=${uiCheck.result.value.nodeRects}/0-overlap, reanchor=ok, blindspot=ok, sel-alt=ok, suffix=ok, exceptions=0)`
     );
   } finally {
     chrome.kill('SIGTERM');

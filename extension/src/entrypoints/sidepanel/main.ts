@@ -1,4 +1,7 @@
-import { SETTINGS_KEY_HOVER } from '../../shared/constants';
+import {
+  SETTINGS_KEY_HOVER,
+  SETTINGS_KEY_SELECTION_POPUP,
+} from '../../shared/constants';
 import { getDb } from '../../shared/db';
 import { exportTrailToMarkdown } from '../../shared/export-markdown';
 import { exportBlindSpotsToFlashcardsMarkdown } from '../../shared/mastery';
@@ -61,6 +64,7 @@ const exportPreEl = document.getElementById('export-pre') as HTMLPreElement;
 const exportCloseBtnEl = document.getElementById('export-close-btn') as HTMLButtonElement;
 const exportCopyBtnEl = document.getElementById('export-copy-btn') as HTMLButtonElement;
 const exportDownloadBtnEl = document.getElementById('export-download-btn') as HTMLButtonElement;
+const selectionCheckboxEl = document.getElementById('selection-popup-checkbox') as HTMLInputElement;
 const hoverCheckboxEl = document.getElementById('hover-preview-checkbox') as HTMLInputElement;
 const toastEl = document.getElementById('toast') as HTMLParagraphElement;
 
@@ -126,7 +130,11 @@ const pdfPanel = createPdfPanelController({
   lookupSearchBtnEl: document.getElementById('pdf-lookup-search-btn') as HTMLButtonElement,
   previewEl: document.getElementById('pdf-preview') as HTMLDetailsElement,
   previewPreEl: document.getElementById('pdf-preview-pre') as HTMLPreElement,
-  getActiveTab: () => ({ url: activeTabUrl, title: activeTabTitle }),
+  getActiveTab: () => ({
+    url: activeTabUrl,
+    title: activeTabTitle,
+    windowId: currentWindowId,
+  }),
   showToast,
 });
 
@@ -590,6 +598,23 @@ exportDownloadBtnEl.addEventListener('click', () => {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast('已触发下载 .md');
 });
+selectionCheckboxEl.addEventListener('change', async () => {
+  const enabled = selectionCheckboxEl.checked;
+  await chrome.storage.local.set({ [SETTINGS_KEY_SELECTION_POPUP]: enabled });
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (tab.id !== undefined) {
+      void chrome.tabs
+        .sendMessage(tab.id, { type: 'SETTINGS_UPDATED', selectionPopup: enabled })
+        .catch(() => {});
+    }
+  }
+  showToast(
+    enabled
+      ? '已开启划词自动弹卡片'
+      : '已关闭划词自动弹卡片（按住 Option/Alt 划词可临时呼出）'
+  );
+});
 hoverCheckboxEl.addEventListener('change', async () => {
   const enabled = hoverCheckboxEl.checked;
   await chrome.storage.local.set({ [SETTINGS_KEY_HOVER]: enabled });
@@ -622,6 +647,18 @@ chrome.runtime.onMessage.addListener((rawMsg: unknown) => {
   }
 });
 
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes[SETTINGS_KEY_HOVER]) {
+    hoverCheckboxEl.checked = Boolean(changes[SETTINGS_KEY_HOVER].newValue);
+  }
+  if (changes[SETTINGS_KEY_SELECTION_POPUP]) {
+    selectionCheckboxEl.checked = Boolean(
+      changes[SETTINGS_KEY_SELECTION_POPUP].newValue
+    );
+  }
+});
+
 async function init(): Promise<void> {
   try {
     if (typeof chrome.windows?.getCurrent === 'function') {
@@ -632,10 +669,15 @@ async function init(): Promise<void> {
     currentWindowId = undefined;
   }
   try {
-    const stored = await chrome.storage.local.get(SETTINGS_KEY_HOVER);
+    const stored = await chrome.storage.local.get([
+      SETTINGS_KEY_HOVER,
+      SETTINGS_KEY_SELECTION_POPUP,
+    ]);
     hoverCheckboxEl.checked = Boolean(stored[SETTINGS_KEY_HOVER]);
+    selectionCheckboxEl.checked = Boolean(stored[SETTINGS_KEY_SELECTION_POPUP]);
   } catch {
     hoverCheckboxEl.checked = false;
+    selectionCheckboxEl.checked = false;
   }
   nanoBridge.connect();
   await Promise.all([refreshAll(), nanoBridge.refreshBanner()]);

@@ -183,6 +183,10 @@ body {
   width: 120px;
 }
 
+.input-suffix {
+  width: 168px;
+}
+
 .pref-row {
   display: flex;
   align-items: center;
@@ -351,5 +355,9 @@ body {
   .form-grid,
   .stats-grid {
     grid-template-columns: 1fr 1fr;
+  }
+
+  .input-suffix {
+    width: 140px;
   }
 }

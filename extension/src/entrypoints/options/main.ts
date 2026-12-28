@@ -15,7 +15,12 @@ import {
   saveAiSettings,
   toPublicAiPreferences,
 } from '../../ai/settings-store';
+import {
+  SETTINGS_KEY_SEARCH_SUFFIX,
+  SETTINGS_KEY_SELECTION_POPUP,
+} from '../../shared/constants';
 import { getDb } from '../../shared/db';
+import { normalizeSearchSuffix } from '../../shared/interaction-prefs';
 import type {
   AiSettings,
   ExplanationDepth,
@@ -67,6 +72,8 @@ const nanoRecheckBtnEl = document.getElementById('nano-recheck-btn') as HTMLButt
 const nanoStatusEl = document.getElementById('nano-status') as HTMLSpanElement;
 
 const defaultDepthEl = document.getElementById('default-depth') as HTMLSelectElement;
+const selectionPopupEl = document.getElementById('selection-popup-toggle') as HTMLInputElement;
+const searchSuffixEl = document.getElementById('search-query-suffix') as HTMLInputElement;
 const showPromptPreviewEl = document.getElementById('show-prompt-preview') as HTMLInputElement;
 const prefsSaveBtnEl = document.getElementById('prefs-save-btn') as HTMLButtonElement;
 const prefsStatusEl = document.getElementById('prefs-status') as HTMLSpanElement;
@@ -131,14 +138,23 @@ function readSlotFromForm(refs: SlotDomRefs): ModelSlotConfig {
   };
 }
 
-async function broadcastPublicAiPrefs(settings: AiSettings): Promise<void> {
+async function broadcastPublicAiPrefs(
+  settings: AiSettings,
+  selectionPopup?: boolean
+): Promise<void> {
   const publicAiPrefs = toPublicAiPreferences(settings);
+  const payload: {
+    type: 'SETTINGS_UPDATED';
+    publicAiPrefs: ReturnType<typeof toPublicAiPreferences>;
+    selectionPopup?: boolean;
+  } = { type: 'SETTINGS_UPDATED', publicAiPrefs };
+  if (typeof selectionPopup === 'boolean') {
+    payload.selectionPopup = selectionPopup;
+  }
   const tabs = await chrome.tabs.query({});
   for (const tab of tabs) {
     if (tab.id !== undefined) {
-      void chrome.tabs
-        .sendMessage(tab.id, { type: 'SETTINGS_UPDATED', publicAiPrefs })
-        .catch(() => {});
+      void chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
     }
   }
 }
@@ -264,8 +280,28 @@ prefsSaveBtnEl.addEventListener('click', async () => {
     explanationDepth: defaultDepthEl.value as ExplanationDepth,
     showPromptPreview: showPromptPreviewEl.checked,
   });
-  await broadcastPublicAiPrefs(currentSettings);
+  const normalizedSuffix = normalizeSearchSuffix(searchSuffixEl.value);
+  searchSuffixEl.value = normalizedSuffix;
+  await chrome.storage.local.set({
+    [SETTINGS_KEY_SELECTION_POPUP]: selectionPopupEl.checked,
+    [SETTINGS_KEY_SEARCH_SUFFIX]: normalizedSuffix,
+  });
+  await broadcastPublicAiPrefs(currentSettings, selectionPopupEl.checked);
   setStatus(prefsStatusEl, '偏好已保存并同步到已打开网页', 'ok');
+});
+
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes[SETTINGS_KEY_SELECTION_POPUP]) {
+    selectionPopupEl.checked = Boolean(
+      changes[SETTINGS_KEY_SELECTION_POPUP].newValue
+    );
+  }
+  if (changes[SETTINGS_KEY_SEARCH_SUFFIX]) {
+    searchSuffixEl.value = normalizeSearchSuffix(
+      changes[SETTINGS_KEY_SEARCH_SUFFIX].newValue
+    );
+  }
 });
 
 async function refreshUsageStats(): Promise<void> {
@@ -328,6 +364,17 @@ async function init(): Promise<void> {
   fillSlotForm(deepRefs, currentSettings.deepSlot);
   defaultDepthEl.value = currentSettings.explanationDepth;
   showPromptPreviewEl.checked = currentSettings.showPromptPreview;
+  try {
+    const stored = await chrome.storage.local.get([
+      SETTINGS_KEY_SELECTION_POPUP,
+      SETTINGS_KEY_SEARCH_SUFFIX,
+    ]);
+    selectionPopupEl.checked = Boolean(stored[SETTINGS_KEY_SELECTION_POPUP]);
+    searchSuffixEl.value = normalizeSearchSuffix(stored[SETTINGS_KEY_SEARCH_SUFFIX]);
+  } catch {
+    selectionPopupEl.checked = false;
+    searchSuffixEl.value = normalizeSearchSuffix(undefined);
+  }
 
   bindSlot(fastRefs, 'fastSlot');
   bindSlot(deepRefs, 'deepSlot');

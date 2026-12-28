@@ -8,7 +8,9 @@ import { createBackgroundMessageListener } from '../background/message-router';
 import { registerPortHandlers } from '../background/port-handlers';
 import { createChromeTabsOrchestratorApi } from '../background/tab-group-orchestrator';
 import { TrailEngine } from '../background/trail-engine';
+import { SETTINGS_KEY_SEARCH_SUFFIX } from '../shared/constants';
 import { getDb, getSessionStore, readDbTableCounts } from '../shared/db';
+import { normalizeSearchSuffix } from '../shared/interaction-prefs';
 import type { SwToContentMessage, SwToPanelMessage } from '../shared/models';
 import { isExcludedTrailUrl } from '../shared/privacy';
 
@@ -48,6 +50,10 @@ export default defineBackground(() => {
     tabsApi,
     engine,
     getPublicAiPrefs: async () => toPublicAiPreferences(await readAiSettings()),
+    getSearchSuffix: async () => {
+      const stored = await chrome.storage.local.get(SETTINGS_KEY_SEARCH_SUFFIX);
+      return normalizeSearchSuffix(stored[SETTINGS_KEY_SEARCH_SUFFIX]);
+    },
     testSlotConnection: (slot) => testModelSlotConnection(slot),
     invokeWindowNano,
     lookupTerm: (params) =>
