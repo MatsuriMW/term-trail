@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig } from 'wxt';
 
 export const STATIC_HOST_PERMISSIONS = [
@@ -15,6 +16,17 @@ export default defineConfig({
   srcDir: 'src',
   outDir: '.output',
   manifestVersion: 3,
+  hooks: {
+    'build:publicAssets': (_wxt, files) => {
+      files.push({
+        absoluteSrc: resolve(
+          import.meta.dirname,
+          'node_modules/pdfjs-dist/build/pdf.worker.min.mjs'
+        ),
+        relativeDest: 'pdf.worker.min.mjs',
+      });
+    },
+  },
   manifest: {
     name: 'Term Trail — 术语查词与思维链',
     version: '0.1.0',

@@ -1,5 +1,14 @@
 import {
+  checkFileSchemeAccess,
+  decodeBase64ToUint8Array,
+  extractPdfTextFromBytes,
+  isLocalFilePdf,
+  isPdfUrl,
+} from '../../adapters/pdf';
+import { requestOriginPermission } from '../../ai/origin-permissions';
+import {
   BuiltInNanoSessionManager,
+  BuiltInSummarizerManager,
   checkNanoAvailability,
 } from '../../ai/providers/builtin-nano';
 import { getDb } from '../../shared/db';
@@ -7,19 +16,33 @@ import { exportTrailToMarkdown } from '../../shared/export-markdown';
 import type {
   NanoBridgeRequest,
   NanoBridgeResponse,
+  StreamPortEvent,
   SwToPanelMessage,
+  TermLookupResult,
   ThoughtTrail,
+  TrailChatStreamRequest,
+  TrailChatTurn,
   TrailEdge,
   TrailNode,
-  TriggerKind,
 } from '../../shared/models';
+import {
+  buildDisplayGraph,
+  computeDagLayout,
+  type DisplayEdge,
+} from '../../shared/trail-graph';
 import { formatDwellMs } from '../../shared/url-utils';
 
 const SETTINGS_KEY_HOVER = 'termTrailHoverPreview';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const trailBarEl = document.getElementById('trail-bar') as HTMLDivElement;
 const trailSelectEl = document.getElementById('trail-select') as HTMLSelectElement;
 const nodeCountEl = document.getElementById('node-count') as HTMLSpanElement;
+const viewControlsEl = document.getElementById('view-controls') as HTMLDivElement;
+const viewOutlineBtnEl = document.getElementById('view-outline-btn') as HTMLButtonElement;
+const viewGraphBtnEl = document.getElementById('view-graph-btn') as HTMLButtonElement;
+const foldSearchCheckboxEl = document.getElementById('fold-search-checkbox') as HTMLInputElement;
+const hideBounceCheckboxEl = document.getElementById('hide-bounce-checkbox') as HTMLInputElement;
 const renameBtnEl = document.getElementById('rename-btn') as HTMLButtonElement;
 const renameFormEl = document.getElementById('rename-form') as HTMLFormElement;
 const renameInputEl = document.getElementById('rename-input') as HTMLInputElement;
@@ -29,10 +52,39 @@ const optionsBtnEl = document.getElementById('options-btn') as HTMLButtonElement
 const nanoBannerEl = document.getElementById('nano-banner') as HTMLDivElement;
 const nanoBannerTextEl = document.getElementById('nano-banner-text') as HTMLSpanElement;
 const nanoDownloadBtnEl = document.getElementById('nano-download-btn') as HTMLButtonElement;
+
+const pdfCardEl = document.getElementById('pdf-card') as HTMLElement;
+const pdfMetaEl = document.getElementById('pdf-meta') as HTMLSpanElement;
+const pdfStatusEl = document.getElementById('pdf-status') as HTMLParagraphElement;
+const pdfActionsEl = document.getElementById('pdf-actions') as HTMLDivElement;
+const pdfActionBtnEl = document.getElementById('pdf-action-btn') as HTMLButtonElement;
+const pdfRecheckBtnEl = document.getElementById('pdf-recheck-btn') as HTMLButtonElement;
+const pdfTermsEl = document.getElementById('pdf-terms') as HTMLDivElement;
+const pdfLookupBoxEl = document.getElementById('pdf-lookup-box') as HTMLDivElement;
+const pdfLookupTermEl = document.getElementById('pdf-lookup-term') as HTMLElement;
+const pdfLookupDescEl = document.getElementById('pdf-lookup-desc') as HTMLParagraphElement;
+const pdfLookupSearchBtnEl = document.getElementById('pdf-lookup-search-btn') as HTMLButtonElement;
+const pdfPreviewEl = document.getElementById('pdf-preview') as HTMLDetailsElement;
+const pdfPreviewPreEl = document.getElementById('pdf-preview-pre') as HTMLPreElement;
+
 const emptyStateEl = document.getElementById('empty-state') as HTMLDivElement;
 const outlineViewEl = document.getElementById('outline-view') as HTMLDivElement;
+const hiddenSummaryEl = document.getElementById('hidden-summary') as HTMLDivElement;
+const graphViewEl = document.getElementById('graph-view') as HTMLDivElement;
+const graphScrollEl = document.getElementById('graph-scroll') as HTMLDivElement;
+
+const askDrawerEl = document.getElementById('ask-drawer') as HTMLDetailsElement;
+const askEngineHintEl = document.getElementById('ask-engine-hint') as HTMLSpanElement;
+const askMessagesEl = document.getElementById('ask-messages') as HTMLDivElement;
+const askFormEl = document.getElementById('ask-form') as HTMLFormElement;
+const askInputEl = document.getElementById('ask-input') as HTMLInputElement;
+const askSubmitBtnEl = document.getElementById('ask-submit-btn') as HTMLButtonElement;
+
+const summaryBtnEl = document.getElementById('summary-btn') as HTMLButtonElement;
 const exportBtnEl = document.getElementById('export-btn') as HTMLButtonElement;
 const exportDrawerEl = document.getElementById('export-drawer') as HTMLElement;
+const drawerTitleEl = document.getElementById('drawer-title') as HTMLElement;
+const drawerMetaEl = document.getElementById('drawer-meta') as HTMLParagraphElement;
 const exportPreEl = document.getElementById('export-pre') as HTMLPreElement;
 const exportCloseBtnEl = document.getElementById('export-close-btn') as HTMLButtonElement;
 const exportCopyBtnEl = document.getElementById('export-copy-btn') as HTMLButtonElement;
@@ -43,11 +95,30 @@ const toastEl = document.getElementById('toast') as HTMLParagraphElement;
 let trails: ThoughtTrail[] = [];
 let selectedTrailId = '';
 let activeTabId: number | undefined;
+let activeTabUrl = '';
+let activeTabTitle = '';
+let panelView: 'outline' | 'graph' = 'outline';
+let foldSearch = true;
+let hideBounce = true;
 let currentMarkdown = '';
+let currentDrawerFilenameSuffix = '';
 let currentNodes: TrailNode[] = [];
 let currentEdges: TrailEdge[] = [];
 let openTakeawayNodeId: string | null = null;
 let toastTimer: number | null = null;
+
+// Per-trail chat history kept in memory for responsive multi-turn Ask the Trail.
+const chatHistoryByTrail = new Map<string, TrailChatTurn[]>();
+let trailChatPort: chrome.runtime.Port | null = null;
+let chatReqSeq = 0;
+let activeSummaryReqId: string | null = null;
+let activeAskReq: { requestId: string; trailId: string; bubbleEl: HTMLDivElement; text: string } | null = null;
+
+// PDF state cache for active URL.
+let lastPdfUrl = '';
+let activePdfTerm = '';
+let activePdfText = '';
+let activePdfTabInfo: { url: string; title: string } = { url: '', title: '' };
 
 function showToast(text: string): void {
   toastEl.textContent = text;
@@ -56,19 +127,6 @@ function showToast(text: string): void {
   toastTimer = window.setTimeout(() => {
     toastEl.hidden = true;
   }, 2000);
-}
-
-function triggerVerb(trigger: TriggerKind): string {
-  switch (trigger) {
-    case 'term_search':
-      return '搜词';
-    case 'term_ref':
-      return '参考';
-    case 'hyperlink':
-      return '链接';
-    case 'same_tab_nav':
-      return '跳转';
-  }
 }
 
 function getSelectedTrail(): ThoughtTrail | undefined {
@@ -86,25 +144,42 @@ function renderTrailSelector(): void {
   }
 }
 
+function renderHiddenSummary(stats: {
+  foldedSearchCount: number;
+  bounceHiddenCount: number;
+}): void {
+  const parts: string[] = [];
+  if (stats.foldedSearchCount > 0) {
+    parts.push(`已折叠 ${stats.foldedSearchCount} 个搜索中转页`);
+  }
+  if (stats.bounceHiddenCount > 0) {
+    parts.push(`已隐藏 ${stats.bounceHiddenCount} 个短停留路过页`);
+  }
+  if (parts.length === 0) {
+    hiddenSummaryEl.hidden = true;
+    return;
+  }
+  hiddenSummaryEl.textContent = parts.join('，');
+  hiddenSummaryEl.hidden = false;
+}
+
 function renderOutline(
   trail: ThoughtTrail,
   nodes: TrailNode[],
   edges: TrailEdge[]
 ): void {
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const outgoing = new Map<string, TrailEdge[]>();
-  for (const edge of edges) {
-    const list = outgoing.get(edge.fromNodeId) ?? [];
-    list.push(edge);
-    outgoing.set(edge.fromNodeId, list);
-  }
-  for (const list of outgoing.values()) {
-    list.sort((a, b) => a.createdAt - b.createdAt);
-  }
-
+  const display = buildDisplayGraph(trail, nodes, edges, {
+    foldSearch,
+    hideBounce,
+    activeTabId,
+  });
+  const nodeById = new Map(display.visibleNodes.map((n) => [n.id, n]));
   const visited = new Set<string>();
 
-  const buildBranch = (node: TrailNode, incomingEdge: TrailEdge | null): HTMLElement => {
+  const buildBranch = (
+    node: TrailNode,
+    incomingEdge: DisplayEdge | null
+  ): HTMLElement => {
     const isConvergence = visited.has(node.id);
     visited.add(node.id);
 
@@ -119,11 +194,10 @@ function renderOutline(
       }
       const verb = document.createElement('span');
       verb.className = 'edge-verb';
-      verb.textContent = `${triggerVerb(incomingEdge.trigger)}:`;
+      verb.textContent = `${incomingEdge.verb}:`;
       const term = document.createElement('span');
       term.className = 'edge-term';
-      term.textContent =
-        incomingEdge.term || incomingEdge.searchQuery || node.title;
+      term.textContent = incomingEdge.label;
       edgeRow.append(verb, term);
       branch.append(edgeRow);
     }
@@ -172,7 +246,7 @@ function renderOutline(
       for (const lk of node.lookups) {
         const item = document.createElement('div');
         item.className = 'node-sub-item';
-        const prefix = document.createTextNode('注脚 ');
+        const prefix = document.createTextNode(lk.selector ? '回标注脚 ' : '注脚 ');
         const strong = document.createElement('strong');
         strong.textContent = lk.term;
         item.append(prefix, strong);
@@ -233,15 +307,12 @@ function renderOutline(
     branch.append(card);
 
     if (!isConvergence) {
-      const childEdges = outgoing.get(node.id) ?? [];
-      if (childEdges.length > 0) {
+      const children = display.childrenByNode.get(node.id) ?? [];
+      if (children.length > 0) {
         const childrenWrap = document.createElement('div');
         childrenWrap.className = 'node-children';
-        for (const edge of childEdges) {
-          const child = nodeById.get(edge.toNodeId);
-          if (child) {
-            childrenWrap.append(buildBranch(child, edge));
-          }
+        for (const ch of children) {
+          childrenWrap.append(buildBranch(ch.node, ch.edge));
         }
         branch.append(childrenWrap);
       }
@@ -255,12 +326,443 @@ function renderOutline(
   if (root) {
     outlineViewEl.append(buildBranch(root, null));
   }
-  for (const node of nodes) {
+  for (const node of display.visibleNodes) {
     if (!visited.has(node.id)) {
       outlineViewEl.append(buildBranch(node, null));
     }
   }
+
+  renderHiddenSummary(display.hiddenStats);
 }
+
+function createSvgEl<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number>
+): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    el.setAttribute(key, String(value));
+  }
+  return el;
+}
+
+function renderGraph(
+  trail: ThoughtTrail,
+  nodes: TrailNode[],
+  edges: TrailEdge[]
+): void {
+  const display = buildDisplayGraph(trail, nodes, edges, {
+    foldSearch,
+    hideBounce,
+    activeTabId,
+  });
+  const layout = computeDagLayout(
+    display.visibleNodes,
+    display.displayEdges,
+    trail.rootNodeId,
+    { minWidth: 328 }
+  );
+
+  const svg = createSvgEl('svg', {
+    class: 'graph-svg',
+    width: layout.width,
+    height: layout.height,
+    viewBox: `0 0 ${layout.width} ${layout.height}`,
+    role: 'img',
+    'aria-label': '思维链拓扑关系图',
+  });
+
+  const defs = createSvgEl('defs', {});
+  const marker = createSvgEl('marker', {
+    id: 'tt-arrow',
+    viewBox: '0 0 8 8',
+    refX: 7,
+    refY: 4,
+    markerWidth: 6,
+    markerHeight: 6,
+    orient: 'auto-start-reverse',
+  });
+  marker.append(
+    createSvgEl('path', { d: 'M0,1 L7,4 L0,7 z', fill: 'rgba(36,82,122,0.65)' })
+  );
+  const markerConv = createSvgEl('marker', {
+    id: 'tt-arrow-conv',
+    viewBox: '0 0 8 8',
+    refX: 7,
+    refY: 4,
+    markerWidth: 6,
+    markerHeight: 6,
+    orient: 'auto-start-reverse',
+  });
+  markerConv.append(
+    createSvgEl('path', { d: 'M0,1 L7,4 L0,7 z', fill: 'rgba(159,57,37,0.78)' })
+  );
+  defs.append(marker, markerConv);
+  svg.append(defs);
+
+  for (const edgeItem of layout.edges) {
+    const pathEl = createSvgEl('path', {
+      d: edgeItem.path,
+      fill: 'none',
+      stroke: edgeItem.isConvergence
+        ? 'rgba(159,57,37,0.62)'
+        : 'rgba(36,82,122,0.48)',
+      'stroke-width': edgeItem.isConvergence ? 1.75 : 1.35,
+      'marker-end': edgeItem.isConvergence
+        ? 'url(#tt-arrow-conv)'
+        : 'url(#tt-arrow)',
+    });
+    const title = createSvgEl('title', {});
+    title.textContent = `${edgeItem.edge.verb}: ${edgeItem.edge.label}`;
+    pathEl.append(title);
+    svg.append(pathEl);
+  }
+
+  for (const posNode of layout.nodes) {
+    const isCurrent =
+      posNode.node.tabId !== undefined && posNode.node.tabId === activeTabId;
+    const isClosed = posNode.node.tabId === undefined;
+    const fill = isCurrent ? '#e5eef6' : isClosed ? '#ece9e0' : '#ffffff';
+    const stroke = isCurrent
+      ? '#24527a'
+      : isClosed
+        ? '#7c848d'
+        : 'rgba(36,82,122,0.48)';
+
+    const g = createSvgEl('g', {
+      class: 'graph-node',
+      'data-node-id': posNode.node.id,
+      style: 'cursor:pointer;',
+    });
+
+    const rectAttrs: Record<string, string | number> = {
+      x: posNode.x,
+      y: posNode.y,
+      width: posNode.w,
+      height: posNode.h,
+      rx: 7,
+      fill,
+      stroke,
+      'stroke-width': isCurrent ? 2 : 1.25,
+    };
+    if (posNode.node.isSearchHub) {
+      rectAttrs['stroke-dasharray'] = '4 3';
+    }
+    const rect = createSvgEl('rect', rectAttrs);
+
+    const maxChars = posNode.w >= 220 ? 16 : posNode.w >= 140 ? 9 : 7;
+    const chars = Array.from(posNode.node.title);
+    const shortTitle =
+      chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : posNode.node.title;
+    const text = createSvgEl('text', {
+      x: posNode.x + posNode.w / 2,
+      y: posNode.y + 26,
+      'text-anchor': 'middle',
+      'font-size': 12,
+      'font-weight': isCurrent ? 600 : 500,
+      fill: '#18222f',
+    });
+    text.textContent = shortTitle;
+
+    const tip = createSvgEl('title', {});
+    tip.textContent = `${posNode.node.title} (${isClosed ? '已关闭·点击恢复' : '点击跳转'})`;
+    g.append(rect, text, tip);
+    g.addEventListener('click', () => {
+      void chrome.runtime.sendMessage({
+        type: 'PANEL_FOCUS_OR_RESTORE_NODE',
+        trailId: trail.id,
+        nodeId: posNode.node.id,
+      });
+    });
+    svg.append(g);
+  }
+
+  graphScrollEl.textContent = '';
+  graphScrollEl.append(svg);
+  renderHiddenSummary(display.hiddenStats);
+}
+
+function renderActiveView(trail: ThoughtTrail): void {
+  viewOutlineBtnEl.classList.toggle('is-active', panelView === 'outline');
+  viewOutlineBtnEl.setAttribute('aria-selected', String(panelView === 'outline'));
+  viewGraphBtnEl.classList.toggle('is-active', panelView === 'graph');
+  viewGraphBtnEl.setAttribute('aria-selected', String(panelView === 'graph'));
+
+  outlineViewEl.hidden = panelView !== 'outline';
+  graphViewEl.hidden = panelView !== 'graph';
+
+  if (panelView === 'outline') {
+    renderOutline(trail, currentNodes, currentEdges);
+  } else {
+    renderGraph(trail, currentNodes, currentEdges);
+  }
+}
+
+function renderChatHistory(trailId: string): void {
+  const history = chatHistoryByTrail.get(trailId) ?? [];
+  askMessagesEl.textContent = '';
+  if (history.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'ask-empty';
+    empty.textContent = '基于当前思维链内页面的摘要、注脚与收获提问。';
+    askMessagesEl.append(empty);
+    return;
+  }
+  for (const turn of history) {
+    const bubble = document.createElement('div');
+    bubble.className = `ask-msg ${turn.role === 'user' ? 'is-user' : 'is-assistant'}`;
+    bubble.textContent = turn.content;
+    askMessagesEl.append(bubble);
+  }
+  askMessagesEl.scrollTop = askMessagesEl.scrollHeight;
+}
+
+function ensureTrailChatPort(): chrome.runtime.Port {
+  if (trailChatPort) return trailChatPort;
+  const port = chrome.runtime.connect({ name: 'trail-chat-stream' });
+  trailChatPort = port;
+
+  port.onMessage.addListener((rawMsg: unknown) => {
+    const ev = rawMsg as StreamPortEvent | undefined;
+    if (!ev || typeof ev !== 'object') return;
+
+    if (activeSummaryReqId && ev.requestId === activeSummaryReqId) {
+      if (ev.type === 'chunk') {
+        currentMarkdown += ev.delta;
+        exportPreEl.textContent = currentMarkdown;
+      } else if (ev.type === 'done') {
+        const replacedPartial =
+          Boolean(ev.fallbackReason) &&
+          Boolean(currentMarkdown) &&
+          Boolean(ev.fullText) &&
+          ev.fullText !== currentMarkdown;
+        currentMarkdown = ev.fullText || currentMarkdown;
+        exportPreEl.textContent = currentMarkdown;
+        drawerMetaEl.hidden = false;
+        drawerMetaEl.textContent = replacedPartial
+          ? `来源：${ev.engine ?? 'local'} · 流式中断，已替换为本地结果（${ev.fallbackReason}）`
+          : ev.fallbackReason
+            ? `来源：${ev.engine ?? 'local'} · ${ev.fallbackReason}`
+            : `来源：${ev.engine ?? 'byok'} · 已生成收敛报告`;
+        activeSummaryReqId = null;
+      } else if (ev.type === 'error') {
+        drawerMetaEl.hidden = false;
+        drawerMetaEl.textContent = `生成失败：${ev.message}`;
+        activeSummaryReqId = null;
+      }
+      return;
+    }
+
+    if (activeAskReq && ev.requestId === activeAskReq.requestId) {
+      if (ev.type === 'chunk') {
+        activeAskReq.text += ev.delta;
+        activeAskReq.bubbleEl.textContent = activeAskReq.text;
+        askMessagesEl.scrollTop = askMessagesEl.scrollHeight;
+      } else if (ev.type === 'done') {
+        const replacedPartial =
+          Boolean(ev.fallbackReason) &&
+          Boolean(activeAskReq.text) &&
+          Boolean(ev.fullText) &&
+          ev.fullText !== activeAskReq.text;
+        const answer = ev.fullText || activeAskReq.text || '（无回答内容）';
+        activeAskReq.bubbleEl.textContent = replacedPartial
+          ? `（流式中断，已替换为本地结果）\n${answer}`
+          : answer;
+        askEngineHintEl.textContent =
+          ev.engine === 'byok'
+            ? 'BYOK'
+            : ev.engine === 'gemini_nano'
+              ? 'Nano'
+              : replacedPartial
+                ? '本地回退'
+                : '本地检索';
+        const history = chatHistoryByTrail.get(activeAskReq.trailId) ?? [];
+        history.push({ role: 'assistant', content: answer });
+        chatHistoryByTrail.set(activeAskReq.trailId, history);
+        askSubmitBtnEl.disabled = false;
+        activeAskReq = null;
+      } else if (ev.type === 'error') {
+        activeAskReq.bubbleEl.textContent = `问答失败：${ev.message}`;
+        askSubmitBtnEl.disabled = false;
+        activeAskReq = null;
+      }
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (trailChatPort === port) trailChatPort = null;
+    if (activeAskReq) {
+      askSubmitBtnEl.disabled = false;
+      activeAskReq = null;
+    }
+    activeSummaryReqId = null;
+  });
+
+  return port;
+}
+
+async function lookupPdfTerm(term: string): Promise<void> {
+  activePdfTerm = term;
+  pdfLookupTermEl.textContent = term;
+  pdfLookupDescEl.textContent = '正在查询释义…';
+  pdfLookupBoxEl.hidden = false;
+
+  const idx = activePdfText.toLowerCase().indexOf(term.toLowerCase());
+  const snippet =
+    idx >= 0
+      ? activePdfText.slice(Math.max(0, idx - 60), Math.min(activePdfText.length, idx + 140)).trim()
+      : activePdfText.slice(0, 200).trim();
+
+  try {
+    const resp = (await chrome.runtime.sendMessage({
+      type: 'TERM_LOOKUP_REQUEST',
+      term,
+      contextSnippet: snippet,
+      url: activePdfTabInfo.url,
+      title: activePdfTabInfo.title,
+    })) as { ok?: boolean; result?: TermLookupResult; error?: string };
+    if (resp?.ok && resp.result) {
+      pdfLookupDescEl.textContent = resp.result.explanation;
+    } else {
+      pdfLookupDescEl.textContent = resp?.error ?? '暂未获取到释义，可点击「组内深挖」。';
+    }
+  } catch {
+    pdfLookupDescEl.textContent = '查询异常，可点击「组内深挖」。';
+  }
+}
+
+async function extractAndRenderPdf(url: string, title: string): Promise<void> {
+  pdfStatusEl.textContent = '正在读取 PDF 字节并调用本地 worker 解析文本层…';
+  pdfActionsEl.hidden = true;
+  pdfTermsEl.hidden = true;
+  pdfLookupBoxEl.hidden = true;
+  pdfPreviewEl.hidden = true;
+
+  const resp = (await chrome.runtime.sendMessage({
+    type: 'PDF_FETCH_BYTES',
+    url,
+  })) as {
+    ok?: boolean;
+    base64?: string;
+    needsPermission?: boolean;
+    error?: string;
+  };
+
+  if (!resp?.ok || !resp.base64) {
+    pdfStatusEl.textContent = resp?.error ?? '无法读取 PDF 内容。';
+    if (resp?.needsPermission) {
+      pdfActionBtnEl.textContent = '授权当前域名并解析 PDF';
+      pdfActionBtnEl.hidden = false;
+      pdfRecheckBtnEl.hidden = true;
+      pdfActionsEl.hidden = false;
+    }
+    return;
+  }
+
+  try {
+    const bytes = decodeBase64ToUint8Array(resp.base64);
+    const extracted = await extractPdfTextFromBytes(bytes, { maxPages: 12 });
+    activePdfText = extracted.fullText;
+    activePdfTabInfo = { url, title };
+    pdfMetaEl.textContent = `${extracted.extractedPages}/${extracted.pageCount} 页`;
+
+    if (!extracted.fullText) {
+      pdfStatusEl.textContent = '该 PDF 未检测到可复制文本层（可能为纯扫描图片）。';
+      return;
+    }
+
+    pdfStatusEl.textContent = '已提取文本层（本地 pdf.worker.min.mjs，零外链）。点击术语即可查词：';
+    pdfTermsEl.textContent = '';
+    for (const term of extracted.candidateTerms) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'pdf-term-chip';
+      chip.textContent = term;
+      chip.addEventListener('click', () => {
+        void lookupPdfTerm(term);
+      });
+      pdfTermsEl.append(chip);
+    }
+    pdfTermsEl.hidden = extracted.candidateTerms.length === 0;
+    pdfPreviewPreEl.textContent = extracted.fullText.slice(0, 2400);
+    pdfPreviewEl.hidden = false;
+
+    void chrome.runtime
+      .sendMessage({
+        type: 'PANEL_STORE_PAGE_SUMMARY',
+        url,
+        summary: extracted.fullText.slice(0, 1200),
+      })
+      .catch(() => {});
+  } catch (err) {
+    pdfStatusEl.textContent = `PDF 文本层解析失败：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+async function refreshPdfCard(url: string, title: string): Promise<void> {
+  if (!isPdfUrl(url)) {
+    lastPdfUrl = '';
+    pdfCardEl.hidden = true;
+    return;
+  }
+  pdfCardEl.hidden = false;
+  if (url === lastPdfUrl) return;
+  lastPdfUrl = url;
+  activePdfTabInfo = { url, title };
+  pdfTermsEl.hidden = true;
+  pdfLookupBoxEl.hidden = true;
+  pdfPreviewEl.hidden = true;
+  pdfMetaEl.textContent = '';
+
+  if (isLocalFilePdf(url)) {
+    const allowed = await checkFileSchemeAccess();
+    if (!allowed) {
+      pdfStatusEl.textContent =
+        '当前为本地 file:// PDF，尚未开启读取权限。请打开 chrome://extensions → Term Trail「详情」→ 开启「允许访问文件网址」，然后点击重新检测。';
+      pdfActionBtnEl.hidden = true;
+      pdfRecheckBtnEl.hidden = false;
+      pdfActionsEl.hidden = false;
+      return;
+    }
+    await extractAndRenderPdf(url, title);
+    return;
+  }
+
+  // Remote PDF: try reading (SW enforces optional_host_permissions).
+  await extractAndRenderPdf(url, title);
+}
+
+pdfActionBtnEl.addEventListener('click', async () => {
+  if (!activeTabUrl) return;
+  try {
+    const granted = await requestOriginPermission(activeTabUrl);
+    if (!granted) {
+      showToast('未授予该域名读取权限');
+      return;
+    }
+    lastPdfUrl = '';
+    await refreshPdfCard(activeTabUrl, activeTabTitle);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '授权失败');
+  }
+});
+
+pdfRecheckBtnEl.addEventListener('click', () => {
+  lastPdfUrl = '';
+  void refreshPdfCard(activeTabUrl, activeTabTitle);
+});
+
+pdfLookupSearchBtnEl.addEventListener('click', () => {
+  if (!activePdfTerm || !activePdfTabInfo.url) return;
+  void chrome.runtime.sendMessage({
+    type: 'TERM_SEARCH_OPEN',
+    term: activePdfTerm,
+    contextSnippet: activePdfText.slice(0, 200),
+    sourceUrl: activePdfTabInfo.url,
+    sourceTitle: activePdfTabInfo.title || 'PDF 文档',
+    mode: 'search',
+  });
+});
 
 async function refreshAll(): Promise<void> {
   const db = getDb();
@@ -268,18 +770,28 @@ async function refreshAll(): Promise<void> {
     chrome.tabs.query({ active: true, currentWindow: true }),
     db.trails.orderBy('updatedAt').reverse().toArray(),
   ]);
-  activeTabId = tabs[0]?.id;
+  const activeTab = tabs[0];
+  activeTabId = activeTab?.id;
+  activeTabUrl = activeTab?.url ?? '';
+  activeTabTitle = activeTab?.title ?? '';
   trails = allTrails;
+
+  void refreshPdfCard(activeTabUrl, activeTabTitle);
 
   if (trails.length === 0) {
     selectedTrailId = '';
     currentNodes = [];
     currentEdges = [];
     trailBarEl.hidden = true;
+    viewControlsEl.hidden = true;
     renameBtnEl.hidden = true;
     renameFormEl.hidden = true;
     emptyStateEl.hidden = false;
     outlineViewEl.hidden = true;
+    graphViewEl.hidden = true;
+    hiddenSummaryEl.hidden = true;
+    askDrawerEl.hidden = true;
+    summaryBtnEl.disabled = true;
     exportBtnEl.disabled = true;
     return;
   }
@@ -299,20 +811,49 @@ async function refreshAll(): Promise<void> {
   currentEdges = edges;
 
   trailBarEl.hidden = false;
+  viewControlsEl.hidden = false;
   renameBtnEl.hidden = false;
   emptyStateEl.hidden = true;
-  outlineViewEl.hidden = false;
+  askDrawerEl.hidden = false;
+  summaryBtnEl.disabled = false;
   exportBtnEl.disabled = false;
   nodeCountEl.textContent = `${nodes.length} 节点`;
 
   renderTrailSelector();
-  renderOutline(trail, nodes, edges);
+  renderActiveView(trail);
+  if (!activeAskReq) {
+    renderChatHistory(trail.id);
+  }
 }
 
 trailSelectEl.addEventListener('change', () => {
   selectedTrailId = trailSelectEl.value;
   openTakeawayNodeId = null;
   void refreshAll();
+});
+
+viewOutlineBtnEl.addEventListener('click', () => {
+  panelView = 'outline';
+  const trail = getSelectedTrail();
+  if (trail) renderActiveView(trail);
+});
+
+viewGraphBtnEl.addEventListener('click', () => {
+  panelView = 'graph';
+  const trail = getSelectedTrail();
+  if (trail) renderActiveView(trail);
+});
+
+foldSearchCheckboxEl.addEventListener('change', () => {
+  foldSearch = foldSearchCheckboxEl.checked;
+  const trail = getSelectedTrail();
+  if (trail) renderActiveView(trail);
+});
+
+hideBounceCheckboxEl.addEventListener('change', () => {
+  hideBounce = hideBounceCheckboxEl.checked;
+  const trail = getSelectedTrail();
+  if (trail) renderActiveView(trail);
 });
 
 renameBtnEl.addEventListener('click', () => {
@@ -353,6 +894,7 @@ optionsBtnEl.addEventListener('click', () => {
 });
 
 const nanoManager = new BuiltInNanoSessionManager();
+const summarizerManager = new BuiltInSummarizerManager();
 let nanoBridgePort: chrome.runtime.Port | null = null;
 
 function connectNanoBridge(): void {
@@ -361,7 +903,7 @@ function connectNanoBridge(): void {
     nanoBridgePort = port;
     port.onMessage.addListener((rawMsg: unknown) => {
       const req = rawMsg as NanoBridgeRequest | undefined;
-      if (!req || req.type !== 'NANO_BRIDGE_PROMPT') return;
+      if (!req || typeof req !== 'object') return;
 
       const send = (payload: NanoBridgeResponse): void => {
         try {
@@ -371,29 +913,45 @@ function connectNanoBridge(): void {
         }
       };
 
-      void nanoManager
-        .promptStream({
-          systemPrompt: req.systemPrompt,
-          userPrompt: req.userPrompt,
-          responseConstraint: req.responseConstraint,
-          onChunk: (delta) =>
-            send({ type: 'chunk', requestId: req.requestId, delta }),
-        })
-        .then((res) =>
-          send({ type: 'done', requestId: req.requestId, fullText: res.fullText })
-        )
-        .catch((err: unknown) =>
-          send({
-            type: 'error',
-            requestId: req.requestId,
-            message: err instanceof Error ? err.message : String(err),
+      if (req.type === 'NANO_BRIDGE_SUMMARIZE') {
+        void summarizerManager
+          .summarizeKeyPoints(req.text, req.context)
+          .then((fullText) =>
+            send({ type: 'done', requestId: req.requestId, fullText })
+          )
+          .catch((err: unknown) =>
+            send({
+              type: 'error',
+              requestId: req.requestId,
+              message: err instanceof Error ? err.message : String(err),
+            })
+          );
+        return;
+      }
+
+      if (req.type === 'NANO_BRIDGE_PROMPT') {
+        void nanoManager
+          .promptStream({
+            systemPrompt: req.systemPrompt,
+            userPrompt: req.userPrompt,
+            responseConstraint: req.responseConstraint,
+            onChunk: (delta) =>
+              send({ type: 'chunk', requestId: req.requestId, delta }),
           })
-        );
+          .then((res) =>
+            send({ type: 'done', requestId: req.requestId, fullText: res.fullText })
+          )
+          .catch((err: unknown) =>
+            send({
+              type: 'error',
+              requestId: req.requestId,
+              message: err instanceof Error ? err.message : String(err),
+            })
+          );
+      }
     });
     port.onDisconnect.addListener(() => {
-      if (nanoBridgePort === port) {
-        nanoBridgePort = null;
-      }
+      if (nanoBridgePort === port) nanoBridgePort = null;
     });
   } catch {
     nanoBridgePort = null;
@@ -441,17 +999,81 @@ nanoDownloadBtnEl.addEventListener('click', async () => {
 
 window.addEventListener('unload', () => {
   nanoManager.dispose();
+  summarizerManager.dispose();
+});
+
+summaryBtnEl.addEventListener('click', () => {
+  const trail = getSelectedTrail();
+  if (!trail) return;
+  const requestId = `sum-${++chatReqSeq}`;
+  activeSummaryReqId = requestId;
+  currentMarkdown = '';
+  currentDrawerFilenameSuffix = '-summary';
+  drawerTitleEl.textContent = 'AI 收敛总结';
+  drawerMetaEl.hidden = false;
+  drawerMetaEl.textContent = '正在生成因果脉络、未解悬念与 Obsidian 双链…';
+  exportPreEl.textContent = '';
+  exportDrawerEl.hidden = false;
+
+  const port = ensureTrailChatPort();
+  const req: TrailChatStreamRequest = {
+    type: 'TRAIL_SUMMARY_REQUEST',
+    requestId,
+    trailId: trail.id,
+  };
+  port.postMessage(req);
+});
+
+askFormEl.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const trail = getSelectedTrail();
+  const question = askInputEl.value.trim();
+  if (!trail || !question || activeAskReq) return;
+
+  askInputEl.value = '';
+  askDrawerEl.open = true;
+  askSubmitBtnEl.disabled = true;
+
+  const history = chatHistoryByTrail.get(trail.id) ?? [];
+  const historyForReq = history.slice(-4);
+  history.push({ role: 'user', content: question });
+  chatHistoryByTrail.set(trail.id, history);
+  renderChatHistory(trail.id);
+
+  const bubble = document.createElement('div');
+  bubble.className = 'ask-msg is-assistant';
+  bubble.textContent = '正在检索当前思维链…';
+  askMessagesEl.append(bubble);
+  askMessagesEl.scrollTop = askMessagesEl.scrollHeight;
+
+  const requestId = `ask-${++chatReqSeq}`;
+  activeAskReq = { requestId, trailId: trail.id, bubbleEl: bubble, text: '' };
+
+  const port = ensureTrailChatPort();
+  const req: TrailChatStreamRequest = {
+    type: 'TRAIL_ASK_REQUEST',
+    requestId,
+    trailId: trail.id,
+    question,
+    history: historyForReq,
+  };
+  port.postMessage(req);
 });
 
 exportBtnEl.addEventListener('click', () => {
   const trail = getSelectedTrail();
   if (!trail) return;
+  activeSummaryReqId = null;
+  currentDrawerFilenameSuffix = '';
+  drawerTitleEl.textContent = 'Markdown 导出预览';
+  drawerMetaEl.hidden = true;
   currentMarkdown = exportTrailToMarkdown(trail, currentNodes, currentEdges);
   exportPreEl.textContent = currentMarkdown;
   exportDrawerEl.hidden = false;
 });
 
 exportCloseBtnEl.addEventListener('click', () => {
+  activeSummaryReqId = null;
   exportDrawerEl.hidden = true;
 });
 
@@ -464,14 +1086,16 @@ exportCopyBtnEl.addEventListener('click', async () => {
 exportDownloadBtnEl.addEventListener('click', () => {
   const trail = getSelectedTrail();
   if (!trail || !currentMarkdown) return;
-  const safeName = trail.title
-    .replace(/[\\/:*?"<>|\s]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'term-trail';
-  const blob = new Blob([currentMarkdown], { type: 'text/markdown;charset=utf-8' });
+  const safeName =
+    trail.title.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '') ||
+    'term-trail';
+  const blob = new Blob([currentMarkdown], {
+    type: 'text/markdown;charset=utf-8',
+  });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `${safeName}.md`;
+  link.download = `${safeName}${currentDrawerFilenameSuffix}.md`;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast('已触发下载 .md');

@@ -134,4 +134,40 @@ describe('Background message contract', () => {
     expect(extResp.result?.ok).toBe(true);
     expect(testSlotConnection).toHaveBeenCalledTimes(1);
   });
+
+  it('restricts PDF_FETCH_BYTES and PANEL_STORE_PAGE_SUMMARY to extension pages without sender.tab', async () => {
+    const updateNodePageSummary = vi.fn().mockResolvedValue(true);
+    const listener = createBackgroundMessageListener({
+      sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+      sessionStore: createMemoryStore(),
+      readDbCounts: vi.fn(),
+      engine: { updateNodePageSummary } as never,
+    });
+
+    const pdfResp = await new Promise<{ ok: boolean }>((resolve) => {
+      const keepOpen = listener(
+        { type: 'PDF_FETCH_BYTES', url: 'https://example.com/a.pdf' },
+        { tab: { id: 3, windowId: 1 } } as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as never)
+      );
+      expect(keepOpen).toBe(false);
+    });
+    expect(pdfResp.ok).toBe(false);
+
+    const summaryResp = await new Promise<{ ok: boolean }>((resolve) => {
+      const keepOpen = listener(
+        {
+          type: 'PANEL_STORE_PAGE_SUMMARY',
+          nodeId: 'n1',
+          url: 'https://example.com/a.pdf',
+          summary: 'test',
+        },
+        { tab: { id: 3, windowId: 1 } } as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as never)
+      );
+      expect(keepOpen).toBe(false);
+    });
+    expect(summaryResp.ok).toBe(false);
+    expect(updateNodePageSummary).not.toHaveBeenCalled();
+  });
 });

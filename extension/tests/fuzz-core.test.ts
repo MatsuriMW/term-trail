@@ -7,7 +7,9 @@ import {
   type SessionStorageAdapter,
 } from '../src/shared/db';
 import { exportTrailToMarkdown } from '../src/shared/export-markdown';
+import type { TrailEdge, TrailNode } from '../src/shared/models';
 import { isExcludedUrl } from '../src/shared/privacy';
+import { buildDisplayGraph, computeDagLayout } from '../src/shared/trail-graph';
 import { detectSearchHub, normalizeUrl } from '../src/shared/url-utils';
 
 function createRng(seed: number): () => number {
@@ -194,6 +196,87 @@ describe('Deterministic core fuzz invariants', () => {
       const events: string[] = [];
       await parseSseStream(stream, (ev) => events.push(ev.data));
       expect(events).toEqual(['{"t":"端侧推理"}', '{"t":"分页缓存与流式输出"}']);
+    }
+  });
+
+  it('computeDagLayout keeps randomized 20-30 node DAGs strictly non-overlapping', () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 7);
+    const runs = Math.min(iters, 25);
+
+    for (let r = 0; r < runs; r++) {
+      const count = 20 + Math.floor(rng() * 11);
+      const nodes: TrailNode[] = [];
+      const edges: TrailEdge[] = [];
+      for (let i = 0; i < count; i++) {
+        nodes.push({
+          id: `n${i}`,
+          trailId: 't-fuzz',
+          url: `https://example.com/${i}`,
+          normalizedUrl: `https://example.com/${i}`,
+          title: `Node ${i}`,
+          dwellMs: i % 5 === 0 ? 1200 : 10_000,
+          isSearchHub: i > 0 && i % 6 === 0,
+          lookups: [],
+          keyTakeaways: [],
+          createdAt: i,
+          lastActiveAt: i,
+        });
+        if (i > 0) {
+          const parent = Math.floor(rng() * i);
+          edges.push({
+            id: `e-${i}`,
+            trailId: 't-fuzz',
+            fromNodeId: `n${parent}`,
+            toNodeId: `n${i}`,
+            trigger: 'term_search',
+            createdAt: i,
+          });
+          if (i >= 3 && rng() < 0.25) {
+            const altParent = Math.floor(rng() * i);
+            edges.push({
+              id: `ec-${i}`,
+              trailId: 't-fuzz',
+              fromNodeId: `n${altParent}`,
+              toNodeId: `n${i}`,
+              trigger: 'hyperlink',
+              createdAt: i + 0.5,
+            });
+          }
+        }
+      }
+
+      const display = buildDisplayGraph(
+        {
+          id: 't-fuzz',
+          title: 'Fuzz',
+          rootNodeId: 'n0',
+          color: 'blue',
+          status: 'active',
+          createdAt: 0,
+          updatedAt: 1,
+        },
+        nodes,
+        edges,
+        { foldSearch: r % 2 === 0, hideBounce: r % 3 === 0 }
+      );
+      const layout = computeDagLayout(
+        display.visibleNodes,
+        display.displayEdges,
+        'n0'
+      );
+      for (let i = 0; i < layout.nodes.length; i++) {
+        const a = layout.nodes[i]!;
+        for (let j = i + 1; j < layout.nodes.length; j++) {
+          const b = layout.nodes[j]!;
+          const overlaps =
+            a.x < b.x + b.w &&
+            a.x + a.w > b.x &&
+            a.y < b.y + b.h &&
+            a.y + a.h > b.y;
+          expect(overlaps).toBe(false);
+        }
+      }
     }
   });
 });

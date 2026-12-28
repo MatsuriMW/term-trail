@@ -62,6 +62,7 @@ export interface TrailNode {
   isSearchHub: boolean;
   lookups: TermLookup[];
   keyTakeaways: string[];
+  pageSummary?: string;
   anchorScopeId?: string;
   createdAt: number;
   lastActiveAt: number;
@@ -201,8 +202,23 @@ export type ContentToSwMessage =
       explanation: string;
       url: string;
       title: string;
+      engine?: TermEngine;
+      sources?: TermSource[];
+      selector?: TextQuoteSelector;
       anchorScopeId?: string;
       isMultiTopicFeed?: boolean;
+    }
+  | {
+      type: 'PAGE_SAVED_LOOKUPS_REQUEST';
+      url: string;
+      anchorScopeId?: string;
+    }
+  | {
+      type: 'PAGE_SUMMARY_REPORT';
+      url: string;
+      title: string;
+      summary: string;
+      anchorScopeId?: string;
     }
   | {
       type: 'TERM_SEARCH_OPEN';
@@ -269,13 +285,39 @@ export interface TermStreamCancelRequest {
   requestId: string;
 }
 
-export interface NanoBridgeRequest {
-  type: 'NANO_BRIDGE_PROMPT';
-  requestId: string;
-  systemPrompt: string;
-  userPrompt: string;
-  responseConstraint?: Record<string, unknown>;
-}
+export type NanoBridgeRequest =
+  | {
+      type: 'NANO_BRIDGE_PROMPT';
+      requestId: string;
+      systemPrompt: string;
+      userPrompt: string;
+      responseConstraint?: Record<string, unknown>;
+    }
+  | {
+      type: 'NANO_BRIDGE_SUMMARIZE';
+      requestId: string;
+      text: string;
+      context?: string;
+    };
+
+export type TrailChatTurn = {
+  role: 'user' | 'assistant';
+  content: string;
+};
+
+export type TrailChatStreamRequest =
+  | {
+      type: 'TRAIL_SUMMARY_REQUEST';
+      requestId: string;
+      trailId: string;
+    }
+  | {
+      type: 'TRAIL_ASK_REQUEST';
+      requestId: string;
+      trailId: string;
+      question: string;
+      history?: TrailChatTurn[];
+    };
 
 export type NanoBridgeResponse =
   | { type: 'chunk'; requestId: string; delta: string }
@@ -310,6 +352,17 @@ export type PanelToSwMessage =
     }
   | {
       type: 'PANEL_TOGGLE_HIGHLIGHTS';
+    }
+  | {
+      type: 'PDF_FETCH_BYTES';
+      url: string;
+    }
+  | {
+      type: 'PANEL_STORE_PAGE_SUMMARY';
+      trailId?: string;
+      nodeId?: string;
+      url: string;
+      summary: string;
     };
 
 export type M0DiagnosticMessage =

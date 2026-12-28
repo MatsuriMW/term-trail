@@ -40,6 +40,27 @@
           <span class="panel-count" id="node-count">0 节点</span>
         </div>
 
+        <div class="view-controls" id="view-controls" hidden>
+          <div class="segmented" role="tablist" aria-label="视图切换">
+            <button type="button" class="seg-btn is-active" id="view-outline-btn" role="tab" aria-selected="true">
+              大纲链
+            </button>
+            <button type="button" class="seg-btn" id="view-graph-btn" role="tab" aria-selected="false">
+              关系图
+            </button>
+          </div>
+          <div class="filter-row">
+            <label class="filter-chip" title="把有下游点击的搜索结果页折叠为边标签">
+              <input type="checkbox" id="fold-search-checkbox" checked />
+              <span>折叠搜索中转</span>
+            </label>
+            <label class="filter-chip" title="隐藏停留不足 3 秒且无下游分支的叶节点">
+              <input type="checkbox" id="hide-bounce-checkbox" checked />
+              <span>隐藏 &lt;3s</span>
+            </label>
+          </div>
+        </div>
+
         <form class="rename-form" id="rename-form" hidden>
           <label class="sr-only" for="rename-input">新名称</label>
           <input type="text" id="rename-input" class="text-input" maxlength="32" placeholder="输入思维链标题" />
@@ -49,20 +70,74 @@
       </header>
 
       <main class="panel-body" id="panel-body">
+        <section class="pdf-card" id="pdf-card" hidden aria-label="PDF 文本层解析">
+          <div class="pdf-card-head">
+            <strong class="pdf-card-title">当前标签为 PDF 文档</strong>
+            <span class="pdf-meta" id="pdf-meta"></span>
+          </div>
+          <p class="pdf-status" id="pdf-status"></p>
+          <div class="pdf-actions" id="pdf-actions" hidden>
+            <button type="button" class="mini-btn mini-btn-primary" id="pdf-action-btn">授权并解析 PDF</button>
+            <button type="button" class="mini-btn" id="pdf-recheck-btn" hidden>重新检测</button>
+          </div>
+          <div class="pdf-terms" id="pdf-terms" hidden></div>
+          <div class="pdf-lookup-box" id="pdf-lookup-box" hidden>
+            <div class="pdf-lookup-head">
+              <strong id="pdf-lookup-term"></strong>
+              <button type="button" class="mini-btn mini-btn-primary" id="pdf-lookup-search-btn">组内深挖</button>
+            </div>
+            <p class="pdf-lookup-desc" id="pdf-lookup-desc"></p>
+          </div>
+          <details class="pdf-preview" id="pdf-preview" hidden>
+            <summary>查看已提取文本摘录</summary>
+            <pre class="pdf-preview-pre" id="pdf-preview-pre"></pre>
+          </details>
+        </section>
+
         <div class="empty-state" id="empty-state">
           <p class="empty-title">还没有活跃的思维链</p>
           <p class="empty-desc">
             在文章页面轻点带点状下划线的术语（或划选 2–24 个字），点击「组内搜索深挖」后，这里会实时记录你的探索路径与注脚。
           </p>
         </div>
+
         <div class="outline-view" id="outline-view" hidden></div>
+        <div class="hidden-summary" id="hidden-summary" hidden></div>
+
+        <div class="graph-view" id="graph-view" hidden>
+          <div class="graph-scroll" id="graph-scroll"></div>
+          <div class="graph-legend">
+            <span class="legend-item"><span class="legend-swatch"></span>普通页</span>
+            <span class="legend-item"><span class="legend-swatch is-search"></span>搜索中转</span>
+            <span class="legend-item"><span class="legend-swatch is-closed"></span>已关闭</span>
+            <span class="legend-item"><span class="legend-swatch is-convergence"></span>汇聚引用</span>
+          </div>
+        </div>
       </main>
 
-      <section class="export-drawer" id="export-drawer" hidden aria-label="导出 Markdown 预览">
-        <div class="drawer-head">
-          <strong class="drawer-title">Markdown 导出预览</strong>
-          <button type="button" class="close-btn" id="export-close-btn" aria-label="关闭导出预览">×</button>
+      <details class="ask-drawer" id="ask-drawer" hidden>
+        <summary class="ask-summary">
+          <span>Ask the Trail · 跨页问答</span>
+          <span class="ask-hint" id="ask-engine-hint"></span>
+        </summary>
+        <div class="ask-body">
+          <div class="ask-messages" id="ask-messages">
+            <p class="ask-empty">基于当前思维链内页面的摘要、注脚与收获提问。</p>
+          </div>
+          <form class="ask-form" id="ask-form">
+            <label class="sr-only" for="ask-input">输入问题</label>
+            <input type="text" id="ask-input" class="text-input" placeholder="例如：这几页对核心机制的解释有何差异？" maxlength="240" />
+            <button type="submit" class="mini-btn mini-btn-primary" id="ask-submit-btn">提问</button>
+          </form>
         </div>
+      </details>
+
+      <section class="export-drawer" id="export-drawer" hidden aria-label="导出预览">
+        <div class="drawer-head">
+          <strong class="drawer-title" id="drawer-title">Markdown 导出预览</strong>
+          <button type="button" class="close-btn" id="export-close-btn" aria-label="关闭预览">×</button>
+        </div>
+        <p class="drawer-meta" id="drawer-meta" hidden></p>
         <pre class="export-pre" id="export-pre"></pre>
         <div class="drawer-actions">
           <button type="button" class="footer-btn" id="export-copy-btn">复制</button>
@@ -71,12 +146,17 @@
       </section>
 
       <footer class="panel-footer">
-        <button type="button" class="footer-btn footer-btn-primary" id="export-btn" disabled>
-          导出 Markdown
-        </button>
+        <div class="footer-btns">
+          <button type="button" class="footer-btn footer-btn-primary" id="summary-btn" disabled>
+            AI 收敛总结
+          </button>
+          <button type="button" class="footer-btn" id="export-btn" disabled>
+            导出 MD
+          </button>
+        </div>
         <label class="hover-toggle" title="默认关闭防误触；开启后在高亮术语上悬停 450ms 自动预览释义">
           <input type="checkbox" id="hover-preview-checkbox" />
-          <span>悬停预览</span>
+          <span>悬停</span>
         </label>
       </footer>
 
