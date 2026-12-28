@@ -1,0 +1,12 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["chrome", "node", "dom-chromium-ai"]
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "wxt.config.ts", "vitest.config.ts"]
+}

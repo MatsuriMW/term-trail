@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Term Trail — 术语查词、自动成组与思维链原型</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="browser-shell" id="browserShell">
+    <header class="chrome-top" role="banner">
+      <div class="tab-strip-row">
+        <div class="tab-strip" id="tabStrip" role="tablist" aria-label="浏览器标签页"></div>
+        <button type="button" class="icon-btn new-tab-btn" id="newBlankTabBtn" title="新建空白无关页（模拟 typed 脱离当前组）" aria-label="新建空白无关页">+</button>
+      </div>
+
+      <div class="omnibox-row">
+        <div class="nav-controls" aria-hidden="true">
+          <button type="button" class="icon-btn" id="navBackBtn" title="后退" aria-label="后退">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="navReloadBtn" title="重新标注当前页" aria-label="重新标注当前页">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M13 8a5 5 0 1 1-1.46-3.54L13 6m0-3v3h-3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+
+        <form class="omnibox-form" id="omniboxForm" autocomplete="off">
+          <span class="omnibox-lock" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="3.5" y="7" width="9" height="6" rx="1.5" stroke="currentColor" stroke-width="1.35"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+          </span>
+          <input type="text" id="omniboxInput" class="omnibox-input" aria-label="地址栏，输入网址回车可模拟主动跳转脱离当前分组" spellcheck="false">
+          <span class="omnibox-hint" id="omniboxHint">回车模拟 typed 跳转</span>
+        </form>
+
+        <div class="toolbar-actions">
+          <button type="button" class="toolbar-toggle is-active" id="toggleHighlightBtn" aria-pressed="true" title="开关当前页术语高亮（CSS Custom Highlight API）">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 12.5h10M4.5 9.5l5.4-5.4 2.1 2.1-5.4 5.4H4.5V9.5z" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>术语高亮</span>
+          </button>
+          <button type="button" class="toolbar-toggle is-active" id="togglePanelBtn" aria-pressed="true" title="展开/收起 Chrome Side Panel 思维链面板">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.35"/><path d="M10 2.5v11" stroke="currentColor" stroke-width="1.35"/></svg>
+            <span>思维链</span>
+          </button>
+          <button type="button" class="icon-btn" id="guideBtn" aria-expanded="false" aria-controls="guidePopover" title="交互体验指南" aria-label="交互体验指南">?</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="workspace-body" id="workspaceBody">
+      <main class="page-viewport" id="pageViewport">
+        <div class="page-status-strip" id="pageStatusStrip">
+          <span class="status-text" id="highlightEngineStatus">正在探测 Highlight API…</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-text" id="activeGroupStatus">当前页未分组</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-text" id="dwellStatus">本页停留 0s</span>
+          <div class="status-actions">
+            <div class="filter-toggle-wrap">
+              <input type="checkbox" id="hoverPreviewToggle">
+              <label for="hoverPreviewToggle" class="filter-toggle" title="默认关闭防误触；开启后在术语高亮上悬停 450ms 预览解释">悬停预览</label>
+            </div>
+            <button type="button" class="inline-text-btn" id="openXFeedBtn" title="打开模拟 X (Twitter) 信息流与长文页，体验捕获拦截、Quote 语境拼接与防串链分建分组">打开 X 信息流</button>
+            <button type="button" class="inline-text-btn" id="openIndependentBtn" title="模拟输入新网址访问无关页面，验证不会误拉入当前思维链分组">模拟访问无关站</button>
+          </div>
+        </div>
+
+        <article class="article-container" id="pageContent"></article>
+      </main>
+
+      <aside class="side-panel" id="sidePanel" aria-label="Chrome Side Panel 思维链面板">
+        <div class="panel-header">
+          <div class="panel-title-row">
+            <label class="sr-only" for="trailSelect">选择思维链</label>
+            <select id="trailSelect" class="trail-select" title="切换活跃或历史思维链"></select>
+            <span class="panel-count" id="panelNodeCount">1 节点</span>
+          </div>
+
+          <div class="segmented" role="tablist" aria-label="思维链视图切换">
+            <button type="button" class="seg-btn is-active" id="viewOutlineBtn" role="tab" aria-selected="true">大纲链</button>
+            <button type="button" class="seg-btn" id="viewGraphBtn" role="tab" aria-selected="false">关系图</button>
+          </div>
+        </div>
+
+        <div class="panel-filters">
+          <div class="filter-toggle-wrap">
+            <input type="checkbox" id="foldSearchToggle" checked>
+            <label for="foldSearchToggle" class="filter-toggle" title="把已有子页面的搜索引擎结果页折叠为连线意图标签">折叠搜索中转页</label>
+          </div>
+          <div class="filter-toggle-wrap">
+            <input type="checkbox" id="hideBounceToggle" checked>
+            <label for="hideBounceToggle" class="filter-toggle" title="隐藏停留不足 3 秒且无子节点的路过噪音页">隐藏短停留页</label>
+          </div>
+        </div>
+
+        <div class="panel-body" id="panelBody">
+          <div class="outline-view" id="outlineView"></div>
+          <div class="graph-view" id="graphView" hidden></div>
+        </div>
+
+        <div class="panel-footer">
+          <button type="button" class="footer-btn footer-btn-primary" id="summarizeBtn">AI 总结思维链</button>
+          <button type="button" class="footer-btn" id="exportMdBtn">导出 Markdown</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <!-- 固定宽 312px 的 Wiseone 式悬浮术语卡 -->
+  <div class="term-card" id="termCard" role="dialog" aria-label="术语语境释义" hidden>
+    <div class="term-card-head">
+      <div class="term-card-title-wrap">
+        <strong class="term-card-title" id="termCardTitle"></strong>
+        <span class="term-card-source" id="termCardSource">端侧 Gemini Nano</span>
+      </div>
+      <button type="button" class="icon-btn icon-btn-sm" id="termCardCloseBtn" aria-label="关闭术语卡">×</button>
+    </div>
+
+    <div class="term-engine-row" role="tablist" aria-label="释义引擎">
+      <button type="button" class="engine-btn is-active" data-engine="gemini_nano" role="tab" aria-selected="true">端侧 Nano</button>
+      <button type="button" class="engine-btn" data-engine="wiki_mdn" role="tab" aria-selected="false">Wiki / MDN</button>
+    </div>
+
+    <p class="term-card-desc" id="termCardDesc"></p>
+
+    <div class="term-card-context">
+      <span class="context-label" id="termCardContextLabel">原文语境</span>
+      <p class="context-text" id="termCardContext"></p>
+    </div>
+
+    <div class="term-card-sources" id="termCardSources" hidden>
+      <span class="sources-label">权威信源</span>
+      <div class="sources-list" id="termCardSourcesList"></div>
+    </div>
+
+    <div class="term-card-actions">
+      <button type="button" class="card-btn card-btn-primary" id="termSearchBtn">组内搜索深挖</button>
+      <button type="button" class="card-btn" id="termDirectRefBtn">直达参考页</button>
+    </div>
+    <button type="button" class="card-note-btn" id="termSaveNoteBtn">记作本页注脚（不开新标签）</button>
+  </div>
+
+  <!-- 轻浮卡：4 步体验指南（默认收起） -->
+  <div class="guide-popover" id="guidePopover" role="dialog" aria-label="交互体验指南" hidden>
+    <div class="guide-head">
+      <strong>4 步体验核心链路</strong>
+      <button type="button" class="icon-btn icon-btn-sm" id="guideCloseBtn" aria-label="关闭指南">×</button>
+    </div>
+    <ol class="guide-list">
+      <li>点击正文中带点状下划线的术语（或手动划选 2–24 个字），弹出 Wiseone 式悬浮释义卡。</li>
+      <li>点「组内搜索深挖」自动创建 Chrome Tab Group 并打开搜索页；再点结果页链接，观察侧栏自动折叠搜索中转页。</li>
+      <li>点击「推广路过页」后马上切走，开启「隐藏短停留页」可过滤 3 秒内的误点噪音。</li>
+      <li>点顶部「打开 X 信息流」体验 XAdapter：点高亮术语不误跳详情页、展开「显示更多」自动补标、同页不同主题推文自动分建独立 Tab Group。</li>
+      <li>关闭任意已探索标签页，在右侧思维链中点击它即可恢复原页并重新归组；支持切换关系图与导出 Markdown。</li>
+    </ol>
+  </div>
+
+  <!-- 弹窗：AI 总结 / 导出 Markdown -->
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 class="modal-title" id="modalTitle"></h2>
+        <button type="button" class="icon-btn icon-btn-sm" id="modalCloseBtn" aria-label="关闭弹窗">×</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot">
+        <button type="button" class="footer-btn" id="modalCopyBtn" hidden>复制内容</button>
+        <button type="button" class="footer-btn footer-btn-primary" id="modalDoneBtn">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

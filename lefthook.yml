@@ -1,0 +1,14 @@
+pre-commit:
+  parallel: true
+  commands:
+    diff-whitespace:
+      run: git diff --cached --check
+    staged-size:
+      run: node scripts/check-staged-files.mjs
+    secrets:
+      run: gitleaks protect --staged --no-banner
+
+pre-push:
+  commands:
+    verify:
+      run: npm run verify:full

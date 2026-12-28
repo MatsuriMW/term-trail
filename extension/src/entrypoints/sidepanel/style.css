@@ -1,0 +1,13 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #f2f0ea;
+  color: #18222f;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+  font-size: 13px;
+}
+
+.panel {
+  padding: 16px;
+}

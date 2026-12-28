@@ -1,0 +1,60 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_EXCLUDED_MATCHES } from '../src/shared/privacy';
+
+const OUTPUT_DIR = resolve(process.cwd(), '.output/chrome-mv3');
+const MANIFEST_PATH = resolve(OUTPUT_DIR, 'manifest.json');
+const CONTENT_CSS_PATH = resolve(process.cwd(), 'src/entrypoints/content/style.css');
+
+describe('MV3 manifest & v1.3 red-line guards', () => {
+  it('enforces minimal host_permissions, optional_host_permissions, CSP, and exclude_matches', () => {
+    expect(existsSync(MANIFEST_PATH)).toBe(true);
+    const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as {
+      manifest_version: number;
+      minimum_chrome_version: string;
+      host_permissions: string[];
+      optional_host_permissions: string[];
+      content_security_policy: { extension_pages: string };
+      side_panel?: { default_path?: string };
+      content_scripts?: Array<{ matches: string[]; exclude_matches?: string[] }>;
+      commands?: Record<string, unknown>;
+    };
+
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.minimum_chrome_version).toBe('142');
+    expect(manifest.host_permissions.sort()).toEqual([
+      'https://*.wikipedia.org/*',
+      'https://developer.mozilla.org/*',
+    ]);
+    expect(manifest.optional_host_permissions).toEqual(
+      expect.arrayContaining([
+        'https://*/*',
+        'http://localhost/*',
+        'http://127.0.0.1/*',
+      ])
+    );
+    expect(manifest.content_security_policy.extension_pages).toBe(
+      "script-src 'self'; object-src 'self';"
+    );
+    expect(manifest.side_panel?.default_path).toBe('sidepanel.html');
+    expect(manifest.commands).toHaveProperty('toggle-term-highlights');
+    expect(manifest.commands).toHaveProperty('toggle-side-panel');
+    expect(manifest.content_scripts?.[0]?.exclude_matches?.sort()).toEqual(
+      [...DEFAULT_EXCLUDED_MATCHES].sort()
+    );
+  });
+
+  it('forbids rem units inside Shadow Root content UI CSS', () => {
+    const sourceCss = readFileSync(CONTENT_CSS_PATH, 'utf8');
+    expect(sourceCss).not.toMatch(/\d(?:\.\d+)?rem\b/);
+    expect(sourceCss).toMatch(/width:\s*312px/);
+
+    const csDir = resolve(OUTPUT_DIR, 'content-scripts');
+    if (existsSync(csDir)) {
+      for (const file of readdirSync(csDir).filter((f) => f.endsWith('.css'))) {
+        expect(readFileSync(resolve(csDir, file), 'utf8')).not.toMatch(/\d(?:\.\d+)?rem\b/);
+      }
+    }
+  });
+});

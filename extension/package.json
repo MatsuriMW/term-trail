@@ -1,0 +1,30 @@
+{
+  "name": "term-trail-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Term Trail — 术语查词、自动成组与跨网站思维链 Chrome 扩展（MV3）",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "prepare": "wxt prepare",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "test": "vitest run",
+    "verify": "npm run typecheck && npm run build && npm run test"
+  },
+  "dependencies": {
+    "dexie": "^4.4.7"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/dom-chromium-ai": "^0.0.18",
+    "@types/node": "^24.19.5",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  }
+}

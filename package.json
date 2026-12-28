@@ -1,0 +1,16 @@
+{
+  "name": "term-trail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Term Trail — 术语查词、自动成组与跨网站思维链 Chrome 扩展（MV3）",
+  "scripts": {
+    "typecheck": "npm --prefix extension run typecheck",
+    "build": "npm --prefix extension run build",
+    "test": "npm --prefix extension run test",
+    "test:fuzz": "npm --prefix extension exec vitest run tests/fuzz-core.test.ts",
+    "test:verify-loop": "node --test scripts/verify-loop.test.mjs",
+    "verify:fast": "node scripts/verify-loop.mjs --mode fast",
+    "verify:full": "node scripts/verify-loop.mjs --mode full"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+extension/node_modules/
+extension/.output/
+extension/.wxt/
+dist/
+*.zip
+*.log
+.DS_Store
+.env
+.env.*

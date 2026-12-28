@@ -1,0 +1,55 @@
+:host {
+  all: initial;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Segoe UI", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
+  line-height: 18px;
+  color: #18222f;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+.tt-pill {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483640;
+  width: 312px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #faf9f6;
+  color: #18222f;
+  border: 1px solid rgba(24, 34, 47, 0.14);
+  box-shadow: 0 12px 32px rgba(24, 34, 47, 0.14), 0 2px 6px rgba(24, 34, 47, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tt-pill[hidden] {
+  display: none;
+}
+
+.tt-btn {
+  appearance: none;
+  border: 1px solid rgba(24, 34, 47, 0.18);
+  border-radius: 7px;
+  background: #f2f0ea;
+  color: #18222f;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+.tt-btn-primary {
+  background: #24527a;
+  border-color: #24527a;
+  color: #faf9f6;
+  font-weight: 600;
+}
