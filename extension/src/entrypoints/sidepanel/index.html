@@ -34,13 +34,19 @@
           </button>
         </div>
 
+        <div class="search-bar" id="search-bar">
+          <label class="sr-only" for="trail-search-input">搜索历史思维链</label>
+          <input type="search" id="trail-search-input" class="text-input search-input" placeholder="检索历史标题、注脚、收获…" />
+          <span class="search-meta" id="search-meta" hidden></span>
+        </div>
+
         <div class="trail-bar" id="trail-bar" hidden>
           <label class="sr-only" for="trail-select">选择思维链</label>
           <select id="trail-select" class="trail-select"></select>
           <span class="panel-count" id="node-count">0 节点</span>
         </div>
 
-        <div class="view-controls" id="view-controls" hidden>
+        <div class="view-controls" id="view-controls">
           <div class="segmented" role="tablist" aria-label="视图切换">
             <button type="button" class="seg-btn is-active" id="view-outline-btn" role="tab" aria-selected="true">
               大纲链
@@ -48,8 +54,11 @@
             <button type="button" class="seg-btn" id="view-graph-btn" role="tab" aria-selected="false">
               关系图
             </button>
+            <button type="button" class="seg-btn" id="view-mastery-btn" role="tab" aria-selected="false">
+              盲区
+            </button>
           </div>
-          <div class="filter-row">
+          <div class="filter-row" id="graph-filters">
             <label class="filter-chip" title="把有下游点击的搜索结果页折叠为边标签">
               <input type="checkbox" id="fold-search-checkbox" checked />
               <span>折叠搜索中转</span>
@@ -113,6 +122,19 @@
             <span class="legend-item"><span class="legend-swatch is-convergence"></span>汇聚引用</span>
           </div>
         </div>
+
+        <section class="mastery-view" id="mastery-view" hidden aria-label="认知盲区资产">
+          <div class="mastery-head">
+            <label class="filter-chip">
+              <input type="checkbox" id="show-known-checkbox" />
+              <span>显示已懂词</span>
+            </label>
+            <button type="button" class="mini-btn mini-btn-primary" id="export-cards-btn">
+              导出复习卡草稿
+            </button>
+          </div>
+          <div class="mastery-list" id="mastery-list"></div>
+        </section>
       </main>
 
       <details class="ask-drawer" id="ask-drawer" hidden>

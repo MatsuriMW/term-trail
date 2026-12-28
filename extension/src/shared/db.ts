@@ -121,6 +121,7 @@ export function createEmptySessionState(): SessionHotState {
     groupToTrail: {},
     scopeToTrail: {},
     pendingRedirects: {},
+    activeFocusByWindow: {},
     pendingIntents: [],
   };
 }
@@ -151,6 +152,10 @@ function normalizeSessionState(raw: unknown): SessionHotState {
     activeFocus: candidate.activeFocus
       ? { ...candidate.activeFocus }
       : undefined,
+    activeFocusByWindow:
+      candidate.activeFocusByWindow && typeof candidate.activeFocusByWindow === 'object'
+        ? { ...candidate.activeFocusByWindow }
+        : {},
     pendingIntents: Array.isArray(candidate.pendingIntents)
       ? [...candidate.pendingIntents]
       : [],

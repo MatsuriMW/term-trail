@@ -23,6 +23,10 @@ import {
   type SessionStore,
   type TermTrailDb,
 } from '../shared/db';
+import {
+  readMasterySnapshot,
+  setTermMasteryStatus,
+} from '../shared/mastery';
 import type {
   ExplanationDepth,
   IncomingSwMessage,
@@ -70,7 +74,8 @@ export interface BackgroundDeps {
   testSlotConnection?: (
     slot: ModelSlotConfig
   ) => Promise<{ ok: boolean; latencyMs: number; detail: string }>;
-  toggleActiveTabHighlights?: () => Promise<void>;
+  toggleActiveTabHighlights?: (windowId?: number) => Promise<void>;
+  broadcastToAllTabs?: (msg: SwToContentMessage) => Promise<void>;
 }
 
 function broadcastMessage(msg: SwToPanelMessage): void {
@@ -420,6 +425,34 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
       return false;
     }
 
+    if (msg.type === 'MASTERY_GET_SNAPSHOT' && deps.db) {
+      void readMasterySnapshot(deps.db)
+        .then((snapshot) => sendResponse({ ok: true, snapshot }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'TERM_MASTERY_SET' && deps.db) {
+      void setTermMasteryStatus(deps.db, msg.term, msg.status)
+        .then(async (entry) => {
+          deps.broadcastToPanels?.({ type: 'MASTERY_UPDATED' });
+          await deps.broadcastToAllTabs?.({ type: 'MASTERY_UPDATED' });
+          sendResponse({ ok: true, entry });
+        })
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
     if (
       msg.type === 'PANEL_FOCUS_OR_RESTORE_NODE' &&
       deps.db &&
@@ -434,7 +467,8 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
             deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId }),
         },
         msg.trailId,
-        msg.nodeId
+        msg.nodeId,
+        msg.windowId
       )
         .then((tab) => sendResponse({ ok: Boolean(tab), tabId: tab?.id }))
         .catch((err: unknown) =>
@@ -474,7 +508,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
 
     if (msg.type === 'PANEL_TOGGLE_HIGHLIGHTS' && deps.toggleActiveTabHighlights) {
       void deps
-        .toggleActiveTabHighlights()
+        .toggleActiveTabHighlights(msg.windowId)
         .then(() => sendResponse({ ok: true }))
         .catch((err: unknown) =>
           sendResponse({
@@ -658,13 +692,22 @@ export default defineBackground(() => {
         db,
         invokeWindowNano,
       }),
-    toggleActiveTabHighlights: async () => {
-      const [activeTab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
+    toggleActiveTabHighlights: async (windowId) => {
+      const query: chrome.tabs.QueryInfo =
+        windowId !== undefined
+          ? { active: true, windowId }
+          : { active: true, currentWindow: true };
+      const [activeTab] = await chrome.tabs.query(query);
       if (activeTab?.id !== undefined) {
         relayToTab(activeTab.id, { type: 'TOGGLE_HIGHLIGHTS' });
+      }
+    },
+    broadcastToAllTabs: async (msg) => {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.id !== undefined) {
+          relayToTab(tab.id, msg);
+        }
       }
     },
   });
@@ -966,12 +1009,30 @@ export default defineBackground(() => {
     );
   });
 
-  chrome.tabs.onActivated.addListener(({ tabId }) => {
-    void engine.handleTabActivated(tabId);
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    void engine.handleTabActivated(tabId, windowId);
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     void engine.handleTabRemoved(tabId);
+  });
+
+  chrome.tabGroups.onCreated.addListener((group) => {
+    void engine.handleTabGroupCreatedOrUpdated({
+      id: group.id,
+      windowId: group.windowId,
+      title: group.title,
+      shared: (group as chrome.tabGroups.TabGroup & { shared?: boolean }).shared,
+    });
+  });
+
+  chrome.tabGroups.onUpdated.addListener((group) => {
+    void engine.handleTabGroupCreatedOrUpdated({
+      id: group.id,
+      windowId: group.windowId,
+      title: group.title,
+      shared: (group as chrome.tabGroups.TabGroup & { shared?: boolean }).shared,
+    });
   });
 
   chrome.tabGroups.onRemoved.addListener((group) => {

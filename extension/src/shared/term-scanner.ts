@@ -253,6 +253,8 @@ export function scanBlockForTerms(
     maxPerBlock?: number;
     maxTotal?: number;
     currentCount?: number;
+    knownTerms?: Set<string>;
+    blindSpotTerms?: Set<string>;
   } = {}
 ): ScannedTermMatch[] {
   const maxPerBlock = options.maxPerBlock ?? 3;
@@ -260,6 +262,9 @@ export function scanBlockForTerms(
   const currentCount = options.currentCount ?? 0;
   const remaining = Math.min(maxPerBlock, maxTotal - currentCount);
   if (remaining <= 0) return [];
+
+  const knownTerms = options.knownTerms;
+  const blindSpotTerms = options.blindSpotTerms;
 
   const doc = blockEl.ownerDocument ?? document;
   const walker = doc.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
@@ -279,9 +284,11 @@ export function scanBlockForTerms(
     },
   });
 
-  const matches: ScannedTermMatch[] = [];
+  const collected: Array<ScannedTermMatch & { priority: number; order: number }> = [];
+  const localSeen = new Set<string>();
+  let order = 0;
   let textNode: Node | null = walker.nextNode();
-  while (textNode && matches.length < remaining) {
+  while (textNode) {
     const text = textNode.textContent ?? '';
     const insideInlineCode = textNode.parentElement?.tagName === 'CODE';
     const spans = [
@@ -290,25 +297,36 @@ export function scanBlockForTerms(
     ].sort((a, b) => a.start - b.start);
 
     for (const span of spans) {
-      if (matches.length >= remaining) break;
       const normalized = span.term.toLowerCase();
-      if (seenNormalized.has(normalized)) continue;
+      if (knownTerms?.has(normalized)) continue;
+      if (seenNormalized.has(normalized) || localSeen.has(normalized)) continue;
       if (span.end > text.length) continue;
 
       const range = doc.createRange();
       range.setStart(textNode, span.start);
       range.setEnd(textNode, span.end);
-      seenNormalized.add(normalized);
-      matches.push({
+      localSeen.add(normalized);
+      collected.push({
         term: span.term,
         normalizedTerm: normalized,
         range,
+        priority: blindSpotTerms?.has(normalized) ? 0 : 1,
+        order: order++,
       });
     }
     textNode = walker.nextNode();
   }
 
-  return matches;
+  collected.sort((a, b) => a.priority - b.priority || a.order - b.order);
+  const picked = collected.slice(0, remaining);
+  for (const item of picked) {
+    seenNormalized.add(item.normalizedTerm);
+  }
+  return picked.map(({ term, normalizedTerm, range }) => ({
+    term,
+    normalizedTerm,
+    range,
+  }));
 }
 
 export function hitTestTermRanges(

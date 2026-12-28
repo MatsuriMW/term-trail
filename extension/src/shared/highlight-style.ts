@@ -1,6 +1,7 @@
 export const TERM_HIGHLIGHT_NAME = 'term-trail-hl';
 export const TERM_HIGHLIGHT_ACTIVE_NAME = 'term-trail-hl-active';
 export const TERM_HIGHLIGHT_NOTE_NAME = 'term-trail-hl-note';
+export const TERM_HIGHLIGHT_BLINDSPOT_NAME = 'term-trail-hl-blindspot';
 export const HIGHLIGHT_STYLE_ATTR = 'data-term-trail-hl';
 
 export const HIGHLIGHT_STYLES_CSS = `
@@ -9,6 +10,13 @@ export const HIGHLIGHT_STYLES_CSS = `
   text-decoration-thickness: 1.5px;
   text-underline-offset: 3px;
   background-color: rgba(36, 82, 122, 0.06);
+}
+
+::highlight(${TERM_HIGHLIGHT_BLINDSPOT_NAME}) {
+  text-decoration: underline solid rgba(159, 57, 37, 0.82);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  background-color: rgba(159, 57, 37, 0.08);
 }
 
 ::highlight(${TERM_HIGHLIGHT_NOTE_NAME}) {

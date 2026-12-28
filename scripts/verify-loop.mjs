@@ -113,6 +113,8 @@ export function planVerification({ mode = 'fast', changedFiles = [], hasStaged =
     steps.push({ id: 'extension-build', cmd: 'npm', args: ['run', 'build'] });
     steps.push({ id: 'extension-test', cmd: 'npm', args: ['run', 'test'] });
     steps.push({ id: 'extension-fuzz', cmd: 'npm', args: ['run', 'test:fuzz'] });
+    steps.push({ id: 'extension-zip', cmd: 'npm', args: ['run', 'zip'] });
+    steps.push({ id: 'release-audit', cmd: 'npm', args: ['run', 'audit:release'] });
     if (hasStaged) {
       steps.push({ id: 'staged-size', cmd: 'node', args: ['scripts/check-staged-files.mjs'] });
     }

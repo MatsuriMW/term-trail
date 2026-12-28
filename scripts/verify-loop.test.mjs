@@ -51,6 +51,8 @@ test('planVerification routes fast mode by changed paths and runs all checks in 
     'extension-build',
     'extension-test',
     'extension-fuzz',
+    'extension-zip',
+    'release-audit',
     'diff-whitespace',
   ]);
 });
