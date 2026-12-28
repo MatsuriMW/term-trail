@@ -76,6 +76,7 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
     "webNavigation",
     "sidePanel",
     "search",
+    "contextMenus",
     "storage",
     "activeTab"
   ],
@@ -190,7 +191,7 @@ flowchart LR
   - Options → SW：`AI_TEST_CONNECTION`、`AI_GET_PUBLIC_PREFS`。
   - 诊断通道（规范命名）：`DIAG_SESSION_GET`、`DIAG_SESSION_UPSERT`、`DIAG_DB_COUNTS`（由原 `M0_*` 统一收口重命名）。
   - 扩展页权限守卫：`isExtensionPageSender()`（`src/background/message-router.ts`）先校验 `sender.id === chrome.runtime.id` 再检查 `!sender.tab`，若存在 `sender.tab`（如在浏览器标签页中直接打开的 `options.html` / `sidepanel.html`），则额外校验 `sender.url` 以 `chrome.runtime.getURL('')` 开头，既兼容标签页托管扩展页又拒绝宿主网页与跨扩展伪造调用。
-  - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`。
+  - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`；SW → Content 请求：`GET_SELECTION_CONTEXT`（右键菜单「组内深挖」抓取当前选区语境与站点锚点）。
 - **长连接流式通道（`chrome.runtime.Port`）**：
   - `term-stream`：悬浮卡术语解释流式分片（供 Content Script 接入，支持 `AbortController` 断线取消；当前仅读取 `port.sender?.tab?.id` 解析思维链上下文，未在接入侧校验 `sender.id`）。
   - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答），接入时经 `rejectNonExtensionPort()`（基于 `isExtensionPageSender()`）拦截非扩展页面。
@@ -643,6 +644,7 @@ term-trail/
     │   │   ├── sidepanel/{index.html,main.ts,style.css} # 侧栏协调、检索、AI 追问抽屉
     │   │   └── options/{index.html,main.ts,style.css}   # 双槽位 BYOK、单域授权撤销、Nano 下载与用量统计
     │   ├── background/
+    │   │   ├── context-menu.ts      # 单顶级右键菜单「组内深挖「%s」」注册与点击调度
     │   │   ├── message-router.ts    # runtime.onMessage 分发与 isExtensionPageSender 守卫
     │   │   ├── port-handlers.ts     # nano-window-bridge / term-stream / trail-chat-stream 端口管理
     │   │   ├── search-deep-dive.ts  # 统一消歧、检索后置词与组内深挖编排入口
@@ -684,7 +686,7 @@ term-trail/
     │       ├── export-markdown.ts   # Mermaid 思维链 Markdown 导出
     │       ├── url-utils.ts         # URL 规范化、搜索页识别、短链识别
     │       └── privacy.ts           # 默认隐私排除域与后台 isExcludedTrailUrl
-    └── tests/                       # 18 个单测/fuzz/manifest 守卫套件
+    └── tests/                       # 19 个单测/fuzz/manifest 守卫套件
 
 ### 6.2 M0–M5 交付与验证总表（2026-12-28）
 
