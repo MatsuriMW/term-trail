@@ -613,4 +613,55 @@ describe('Tab group orchestrator & TrailEngine', () => {
     expect(allNodes).toHaveLength(2);
     expect(await db.edges.count()).toBe(1);
   });
+
+  it('updateNodePageSummary targets the most recently active node when URL exists in multiple trails', async () => {
+    const env = createFakeChromeEnv();
+    const sessionStore = createMemorySessionStore();
+    const engine = new TrailEngine({
+      db,
+      sessionStore,
+      api: env.api,
+      broadcastToPanels: () => {},
+      now: () => nowValue,
+    });
+
+    await db.nodes.bulkPut([
+      {
+        id: 'old-node',
+        trailId: 'trail-old',
+        url: 'https://arxiv.org/pdf/2309.06180.pdf',
+        normalizedUrl: 'https://arxiv.org/pdf/2309.06180.pdf',
+        title: 'Old PDF Node',
+        dwellMs: 1000,
+        isSearchHub: false,
+        lookups: [],
+        keyTakeaways: [],
+        createdAt: 100,
+        lastActiveAt: 200,
+      },
+      {
+        id: 'new-node',
+        trailId: 'trail-new',
+        url: 'https://arxiv.org/pdf/2309.06180.pdf',
+        normalizedUrl: 'https://arxiv.org/pdf/2309.06180.pdf',
+        title: 'New PDF Node',
+        dwellMs: 1000,
+        isSearchHub: false,
+        lookups: [],
+        keyTakeaways: [],
+        createdAt: 300,
+        lastActiveAt: 900,
+      },
+    ]);
+
+    const updated = await engine.updateNodePageSummary({
+      url: 'https://arxiv.org/pdf/2309.06180.pdf',
+      summary: 'PagedAttention reduces KV cache waste.',
+    });
+    expect(updated).toBe(true);
+    expect((await db.nodes.get('old-node'))?.pageSummary).toBeUndefined();
+    expect((await db.nodes.get('new-node'))?.pageSummary).toBe(
+      'PagedAttention reduces KV cache waste.'
+    );
+  });
 });

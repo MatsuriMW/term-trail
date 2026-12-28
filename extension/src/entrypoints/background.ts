@@ -43,12 +43,59 @@ import { isIgnoredInternalUrl } from '../shared/url-utils';
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
+async function readResponseBytesWithLimit(
+  resp: Response,
+  maxBytes: number
+): Promise<Uint8Array | null> {
+  const clHeader = resp.headers.get('content-length');
+  if (clHeader) {
+    const contentLength = Number(clHeader);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await resp.body?.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  if (resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const buffer = await resp.arrayBuffer();
+  if (buffer.byteLength > maxBytes) {
+    return null;
+  }
+  return new Uint8Array(buffer);
+}
+
+function arrayBufferToBase64(buffer: Uint8Array): string {
   const chunkSize = 0x8000;
   const parts: string[] = [];
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  for (let i = 0; i < buffer.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...buffer.subarray(i, i + chunkSize)));
   }
   return btoa(parts.join(''));
 }
@@ -409,14 +456,14 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
         if (!resp.ok) {
           return { ok: false, error: `PDF 下载失败（HTTP ${resp.status}）` };
         }
-        const buffer = await resp.arrayBuffer();
-        if (buffer.byteLength > MAX_PDF_BYTES) {
+        const bytes = await readResponseBytesWithLimit(resp, MAX_PDF_BYTES);
+        if (!bytes) {
           return { ok: false, error: 'PDF 文件超过 25 MB 限制' };
         }
         return {
           ok: true,
-          byteLength: buffer.byteLength,
-          base64: arrayBufferToBase64(buffer),
+          byteLength: bytes.byteLength,
+          base64: arrayBufferToBase64(bytes),
         };
       })()
         .then((result) => sendResponse(result))
@@ -819,6 +866,15 @@ export default defineBackground(() => {
     }
 
     if (port.name === 'trail-chat-stream') {
+      // Restrict cross-trail reads and Deep model invocations to extension pages.
+      if (port.sender?.tab) {
+        try {
+          port.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+        return;
+      }
       const activeControllers = new Map<string, AbortController>();
       let disconnected = false;
 
