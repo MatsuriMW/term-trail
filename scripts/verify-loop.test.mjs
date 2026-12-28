@@ -128,6 +128,7 @@ test('pure-Node auditZipFile reads deflated/stored ZIP entries and catches leaks
     const validManifest = JSON.stringify({
       manifest_version: 3,
       minimum_chrome_version: '142',
+      icons: { 128: 'icon/128.png' },
       host_permissions: ['https://*.wikipedia.org/*', 'https://developer.mozilla.org/*'],
       content_security_policy: { extension_pages: "script-src 'self'; object-src 'self';" },
     });
@@ -136,12 +137,13 @@ test('pure-Node auditZipFile reads deflated/stored ZIP entries and catches leaks
       goodZip,
       buildTestZip([
         ['manifest.json', validManifest, true],
+        ['icon/128.png', 'png', false],
         ['pdf.worker.min.mjs', 'export default 1;', false],
         ['content-scripts/content.css', '.tt-card{width:312px;font-size:13px;}', true],
         ['content-scripts/content.js', 'console.log("clean");', true],
       ])
     );
-    assert.equal(readZipEntries(goodZip).size, 4);
+    assert.equal(readZipEntries(goodZip).size, 5);
     assert.equal(auditZipFile(goodZip).ok, true);
 
     const badZip = path.join(tmp, 'bad-chrome.zip');
@@ -157,6 +159,7 @@ test('pure-Node auditZipFile reads deflated/stored ZIP entries and catches leaks
     const badRes = auditZipFile(badZip);
     assert.equal(badRes.ok, false);
     assert.ok(badRes.failures.some((f) => f.includes('pdf.worker.min.mjs')));
+    assert.ok(badRes.failures.some((f) => f.includes('128px extension icon')));
     assert.ok(badRes.failures.some((f) => f.includes('rem unit')));
     assert.ok(badRes.failures.some((f) => f.includes('Personal/runner host path')));
     assert.ok(badRes.failures.some((f) => f.includes('termTrailAiSettings')));
