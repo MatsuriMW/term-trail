@@ -614,6 +614,75 @@ describe('Tab group orchestrator & TrailEngine', () => {
     expect(await db.edges.count()).toBe(1);
   });
 
+  it('isolates activeFocusByWindow across concurrent Chrome windows and rebinds shared Tab Groups', async () => {
+    const env = createFakeChromeEnv();
+    const sessionStore = createMemorySessionStore();
+    const engine = new TrailEngine({
+      db,
+      sessionStore,
+      api: {
+        ...env.api,
+        queryTabs: async (q) =>
+          [...env.tabs.values()].filter(
+            (t) =>
+              (q.groupId === undefined || t.groupId === q.groupId) &&
+              (q.windowId === undefined || t.windowId === q.windowId)
+          ),
+      },
+      broadcastToPanels: () => {},
+      now: () => nowValue,
+    });
+    const tabWinA: TabLike = {
+      id: 101,
+      windowId: 10,
+      index: 0,
+      groupId: 501,
+      url: 'https://example.com/win-a',
+      title: 'Window A 研究',
+    };
+    const tabWinB: TabLike = {
+      id: 202,
+      windowId: 20,
+      index: 0,
+      groupId: 502,
+      url: 'https://example.com/win-b',
+      title: 'Window B 调研',
+    };
+    env.tabs.set(101, tabWinA);
+    env.tabs.set(202, tabWinB);
+
+    const a = await engine.ensureTrailForSourceTab(tabWinA, tabWinA.url!, tabWinA.title!);
+    const b = await engine.ensureTrailForSourceTab(tabWinB, tabWinB.url!, tabWinB.title!);
+
+    await engine.handleTabActivated(101, 10);
+    nowValue += 4000;
+    await engine.handleTabActivated(202, 20);
+    nowValue += 6000;
+    const afterBoth = await sessionStore.read();
+    expect(afterBoth.activeFocusByWindow?.[10]?.nodeId).toBe(a.node.id);
+    expect(afterBoth.activeFocusByWindow?.[20]?.nodeId).toBe(b.node.id);
+
+    // Switching tabs in Window A only flushes Window A dwell time, leaving Window B focus intact.
+    await engine.handleTabActivated(999, 10);
+    const afterWinASwitch = await sessionStore.read();
+    expect(afterWinASwitch.activeFocusByWindow?.[10]).toBeUndefined();
+    expect(afterWinASwitch.activeFocusByWindow?.[20]?.nodeId).toBe(b.node.id);
+    expect((await db.nodes.get(a.node.id))?.dwellMs).toBe(10_000);
+
+    // Shared Tab Group (group.shared === true) gets reassigned a new groupId cleanly without losing history.
+    await engine.handleTabGroupRemoved(501);
+    tabWinA.groupId = 901;
+    const rebound = await engine.handleTabGroupCreatedOrUpdated({
+      id: 901,
+      windowId: 10,
+      title: a.trail.title,
+      shared: true,
+    });
+    expect(rebound).toBe(a.trail.id);
+    expect((await db.trails.get(a.trail.id))?.activeGroupId).toBe(901);
+    expect(await db.nodes.count()).toBe(2);
+  });
+
   it('updateNodePageSummary targets the most recently active node when URL exists in multiple trails', async () => {
     const env = createFakeChromeEnv();
     const sessionStore = createMemorySessionStore();
@@ -624,7 +693,6 @@ describe('Tab group orchestrator & TrailEngine', () => {
       broadcastToPanels: () => {},
       now: () => nowValue,
     });
-
     await db.nodes.bulkPut([
       {
         id: 'old-node',

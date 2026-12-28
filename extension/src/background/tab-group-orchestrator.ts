@@ -17,6 +17,7 @@ export interface TabGroupLike {
   windowId: number;
   title?: string;
   color: chrome.tabGroups.TabGroup['color'];
+  shared?: boolean;
 }
 
 export interface TabsOrchestratorApi {
@@ -26,6 +27,7 @@ export interface TabsOrchestratorApi {
     tabId: number,
     options: chrome.tabs.UpdateProperties
   ): Promise<TabLike | undefined>;
+  queryTabs?(queryInfo: chrome.tabs.QueryInfo): Promise<TabLike[]>;
   groupTabs(options: chrome.tabs.GroupOptions): Promise<number>;
   getTabGroup(groupId: number): Promise<TabGroupLike>;
   updateTabGroup(
@@ -42,6 +44,7 @@ export function createChromeTabsOrchestratorApi(): TabsOrchestratorApi {
     createTab: (options) => chrome.tabs.create(options),
     getTab: (tabId) => chrome.tabs.get(tabId),
     updateTab: (tabId, options) => chrome.tabs.update(tabId, options),
+    queryTabs: (queryInfo) => chrome.tabs.query(queryInfo),
     groupTabs: (options) => chrome.tabs.group(options),
     getTabGroup: (groupId) => chrome.tabGroups.get(groupId),
     updateTabGroup: (groupId, options) => chrome.tabGroups.update(groupId, options),
@@ -236,7 +239,8 @@ export async function restoreOrFocusNode(
     'db' | 'sessionStore' | 'api' | 'broadcastTrailUpdated' | 'now'
   >,
   trailId: string,
-  nodeId: string
+  nodeId: string,
+  preferredWindowId?: number
 ): Promise<TabLike | null> {
   const trail = await deps.db.trails.get(trailId);
   const node = await deps.db.nodes.get(nodeId);
@@ -256,10 +260,14 @@ export async function restoreOrFocusNode(
   }
 
   const nowMs = (deps.now ?? Date.now)();
-  const restoredTab = await deps.api.createTab({
+  const createProps: chrome.tabs.CreateProperties = {
     url: node.url,
     active: true,
-  });
+  };
+  if (preferredWindowId !== undefined) {
+    createProps.windowId = preferredWindowId;
+  }
+  const restoredTab = await deps.api.createTab(createProps);
   const restoredTabId = restoredTab.id;
   if (restoredTabId === undefined) {
     return null;
@@ -300,6 +308,12 @@ export async function restoreOrFocusNode(
   await deps.sessionStore.update((draft) => {
     draft.tabToNode[restoredTabId] = { trailId: trail.id, nodeId: node.id };
     draft.groupToTrail[groupId] = trail.id;
+    draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+    draft.activeFocusByWindow[restoredTab.windowId] = {
+      tabId: restoredTabId,
+      nodeId: node.id,
+      enteredAt: nowMs,
+    };
     draft.activeFocus = {
       tabId: restoredTabId,
       nodeId: node.id,

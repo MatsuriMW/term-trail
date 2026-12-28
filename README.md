@@ -4,10 +4,13 @@ Wiseone-style term lookup, deterministic Chrome Tab Groups, and cross-site thoug
 
 ## Layout
 
-- `docs/technical-spec.md`: architecture specification (v1.3)
+- `docs/technical-spec.md`: architecture specification (v2.0, synced with M0–M5 implementation)
+- `docs/privacy-policy.md`: Chrome Web Store privacy policy
 - `prototype/`: zero-dependency interactive prototype
-- `extension/`: WXT + TypeScript + Dexie.js Chrome extension
+- `extension/`: WXT + TypeScript + Defuddle + Dexie.js + local `pdfjs-dist` Chrome extension
 - `scripts/verify-loop.mjs`: zero-dependency diff-routed verification runner (`verify-loop-ops` v3 contract)
+- `scripts/audit-release-zip.mjs`: pure-Node production zip auditor (zero external `unzip` dependency)
+- `scripts/e2e-chrome-smoke.mjs`: real Chrome CDP end-to-end smoke test (DAG, W3C re-anchor, PDF worker CSP, dual-window, mastery)
 - `scripts/check-staged-files.mjs`: staged blob size guard (`> 1024 KB`)
 
 ## Local Development
@@ -25,8 +28,11 @@ Load `extension/.output/chrome-mv3` in `chrome://extensions` (Developer mode →
 # Inner loop (diff-routed)
 npm run verify:fast
 
-# Full closure before PR ready
+# Full closure before PR ready (8 steps: unit, typecheck, build, vitest, fuzz, wxt zip, pure-Node release audit, diff-check)
 npm run verify:full
+
+# Real Chrome CDP smoke test
+npm run test:e2e:chrome
 
 # Deterministic core fuzz tests
 FUZZ_SEED=20261228 FUZZ_ITERS=200 npm run test:fuzz

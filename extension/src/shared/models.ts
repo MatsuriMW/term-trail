@@ -101,6 +101,10 @@ export interface SessionHotState {
   scopeToTrail?: Record<string, { trailId: string; nodeId: string }>;
   pendingRedirects?: Record<number, { shortUrl: string; startedAt: number }>;
   activeFocus?: { tabId: number; nodeId: string; enteredAt: number };
+  activeFocusByWindow?: Record<
+    number,
+    { tabId: number; nodeId: string; enteredAt: number }
+  >;
   pendingIntents: PendingIntent[];
 }
 
@@ -146,6 +150,12 @@ export interface TermMasteryEntry {
   lookupCount: number;
   status: 'learning' | 'known';
   lastLookedUpAt: number;
+}
+
+export interface MasterySnapshot {
+  knownTerms: string[];
+  blindSpots: TermMasteryEntry[];
+  countsByNormalized: Record<string, number>;
 }
 
 export interface LocalUsageStats {
@@ -219,6 +229,14 @@ export type ContentToSwMessage =
       title: string;
       summary: string;
       anchorScopeId?: string;
+    }
+  | {
+      type: 'MASTERY_GET_SNAPSHOT';
+    }
+  | {
+      type: 'TERM_MASTERY_SET';
+      term: string;
+      status: 'known' | 'learning';
     }
   | {
       type: 'TERM_SEARCH_OPEN';
@@ -338,6 +356,7 @@ export type PanelToSwMessage =
       type: 'PANEL_FOCUS_OR_RESTORE_NODE';
       trailId: string;
       nodeId: string;
+      windowId?: number;
     }
   | {
       type: 'PANEL_ADD_TAKEAWAY';
@@ -352,6 +371,12 @@ export type PanelToSwMessage =
     }
   | {
       type: 'PANEL_TOGGLE_HIGHLIGHTS';
+      windowId?: number;
+    }
+  | {
+      type: 'TERM_MASTERY_SET';
+      term: string;
+      status: 'known' | 'learning';
     }
   | {
       type: 'PDF_FETCH_BYTES';
@@ -385,6 +410,7 @@ export type IncomingSwMessage =
 export type SwToContentMessage =
   | { type: 'TOGGLE_HIGHLIGHTS' }
   | { type: 'SPA_NAVIGATED'; url: string }
+  | { type: 'MASTERY_UPDATED' }
   | {
       type: 'SETTINGS_UPDATED';
       hoverPreview?: boolean;
@@ -408,7 +434,8 @@ export type StreamPortEvent =
 
 export type SwToPanelMessage =
   | { type: 'TRAIL_UPDATED'; trailId: string }
-  | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; nodeId?: string }
+  | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; windowId?: number; nodeId?: string }
+  | { type: 'MASTERY_UPDATED' }
   | { type: 'AI_STATUS_CHANGED'; state: AiAvailability }
   | { type: 'SIDE_PANEL_VISIBILITY'; open: boolean };
 

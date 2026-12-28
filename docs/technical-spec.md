@@ -1,8 +1,8 @@
 # 术语探索思维链 Chrome 插件（Term Trail）落地技术方案
 
-> 版本：v1.3 · 2026-12-28（已完成红队可行性审查：权限收敛、双轨 CSS 注入、Pinned/拖拽保护、SPA 路由、端侧 AI 执行域、PDF CSP 与存储互斥锁）
-> 环境基线：本机实测 `Google Chrome 159.0.8154.113`（macOS）
-> 目标：把 **Wiseone 式术语预标与信源**、**X (Twitter) 深度适配**、**BYOK 隐私直连与思维链增强 AI**、**Chrome 原生 Tab Groups 自动成组** 与 **跨网站浏览思维链（Side Panel）** 打通为一条可落地的 Manifest V3 工程方案。
+> 版本：v2.0 · 2026-12-28（M0–M5 全量实现与 Chrome 159 实测对齐版）
+> 环境基线：本机实测 `Google Chrome 159.0.8154.113`（macOS）· `Node v24.12.0` · `WXT 0.21.5` · `TypeScript 5.9.3` · `pdfjs-dist 5.4.624`
+> 目标：把 **Wiseone 式术语预标与信源**、**X (Twitter) 深度适配**、**BYOK 隐私直连与思维链增强 AI**、**Chrome 原生 Tab Groups 自动成组**、**PDF 本地文本层**、**认知盲区资产** 与 **跨网站浏览思维链（Side Panel）** 打通为一条完整可验证的 Manifest V3 工程方案。
 
 ---
 
@@ -124,12 +124,13 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
 ```
 
 ### 默认隐私与安全边界
-- **最小静态权限**：`host_permissions` 仅静态声明免 Key 只读百科源（Wikipedia / MDN）；`content_scripts.matches` 仅负责在 `http(s)` 页面被动注入脚本，不赋予 Service Worker 任意跨域 `fetch` 权限。所有 BYOK 云端/自定义网关及需要跨域拉流的 PDF，一律通过 `optional_host_permissions` 在用户点击手势里按单域动态授权。（M3 若需在 Side Panel 关闭时维持端侧 AI 会话兜底，再按需增补 `"offscreen"` 权限。）
+- **最小静态权限**：`host_permissions` 仅静态声明免 Key 只读百科源（Wikipedia / MDN）；`content_scripts.matches` 仅负责在 `http(s)` 页面被动注入脚本，不赋予 Service Worker 任意跨域 `fetch` 权限。所有 BYOK 云端/自定义网关及需要跨域拉流的 PDF，一律通过 `optional_host_permissions` 在用户点击手势里按单域动态授权。
+- **本地 PDF Worker（零 CDN）**：`wxt.config.ts` 通过 `build:publicAssets` hook 将 `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` 原样打包至扩展根目录 `pdf.worker.min.mjs`（严禁 CDN，严守 `script-src 'self'; object-src 'self';`）；由 `tests/manifest-guard.test.ts` 与 `scripts/audit-release-zip.mjs` 双重机检。
 - **默认排除域**：邮箱、密码管理器、网银/支付、内网地址及用户自定义黑名单不注入正文扫描，也不上传任何内容到外部接口。
 - **最小上下文传输**：调用端侧或 BYOK LLM 释义时，仅发送「术语 + 所在段落前后 1–2 句（≤ 200 字）」，不发送整页全文或表单输入。
-- **全本地存储**：思维链图谱仅保存于本地 IndexedDB，无云端账号依赖；提供一键清空单条或全部历史能力。
-- **BYOK API Key 隔离红线**：用户填写的 OpenAI / Anthropic / Gemini / 兼容网关 API Key **仅存 `chrome.storage.local`**（可选经 Web Crypto 本地加密，严禁存入 `localStorage`），**绝不暴露给 Content Script**；一切外部 LLM 请求一律由 Background Service Worker 发起并仅通过消息返回结果。
-- **安全声明**：不在扩展内使用 `eval`、内联脚本或远程加载代码，符合 Chrome Web Store MV3 CSP 要求。
+- **全本地存储**：思维链图谱仅保存于本地 IndexedDB（6 张表），无云端账号依赖；提供一键导出 Markdown 与复习卡草稿。
+- **BYOK API Key 隔离红线**：用户填写的 OpenAI / Anthropic / Gemini / 兼容网关 API Key **仅存 `chrome.storage.local`**（严禁存入 `localStorage`），**绝不暴露给 Content Script**；一切外部 LLM 请求一律由 Background Service Worker 发起并仅通过消息/Port 返回结果。
+- **隐私政策与发布包审计**：完整对外声明见 `docs/privacy-policy.md`；每次 `npm run verify:full` 自动执行 `wxt zip` 与纯 Node `scripts/audit-release-zip.mjs`（校验零 `rem`、零 CDN、零 `.map`/`.env`、零个人路径、零 Content Script 敏感串）。
 
 ---
 
@@ -169,77 +170,33 @@ flowchart LR
   SP -- "tabs.create / group / search" --> TG
 ```
 
-### Typed Message Contract（关键消息协议）
+### Typed Message & Port Contract（已落地核心协议）
+
+- **单次请求（`chrome.runtime.sendMessage`）**：
+  - Content Script → SW：`TERM_LOOKUP_REQUEST`、`TERM_NOTE_SAVE`（含 `selector` / `engine` / `sources`）、`PAGE_SAVED_LOOKUPS_REQUEST`、`PAGE_SUMMARY_REPORT`、`TERM_SEARCH_OPEN`、`LINK_CLICK_INTENT`、`MASTERY_GET_SNAPSHOT`、`TERM_MASTERY_SET`、`OPEN_SIDE_PANEL`（SW 零 `await` 同步调 `chrome.sidePanel.open({ windowId })`）。
+  - Side Panel → SW：`PANEL_FOCUS_OR_RESTORE_NODE`（带 `windowId`）、`PANEL_ADD_TAKEAWAY`、`PANEL_RENAME_TRAIL`、`PANEL_TOGGLE_HIGHLIGHTS`（带 `windowId`）、`TERM_MASTERY_SET`、`PDF_FETCH_BYTES`（校验 `optional_host_permissions` 后 `credentials: 'include'` 返回 base64，25 MB 上限）、`PANEL_STORE_PAGE_SUMMARY`。
+  - Options → SW：`AI_TEST_CONNECTION`、`AI_GET_PUBLIC_PREFS`。
+  - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`。
+- **长连接流式通道（`chrome.runtime.Port`）**：
+  - `term-stream`：悬浮卡术语解释流式分片（支持 `AbortController` 断线取消）。
+  - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答）。
+  - `nano-window-bridge`：SW 将 `NANO_BRIDGE_PROMPT` 与 `NANO_BRIDGE_SUMMARIZE` 桥接至 Side Panel 长生命周期 Window 上下文中的热 `LanguageModel` / `Summarizer` Session。
 
 ```ts
-export type ContentToSwMessage =
-  | {
-      type: 'TERM_LOOKUP_REQUEST';
-      term: string;
-      contextSnippet: string;
-      trailContextTerms?: string[];  // 同链前序已读概念（用于递进式解释）
-      explanationDepth?: 'plain' | 'technical';
-      url: string;
-      title: string;
-    }
-  | {
-      type: 'DISAMBIGUATE_QUERY';
-      term: string;
-      contextSnippet: string;
-    }
-  | {
-      type: 'ASK_TRAIL';
-      trailId: string;
-      question: string;
-    }
-  | {
-      type: 'TERM_NOTE_SAVE';
-      term: string;
-      contextSnippet: string;
-      explanation: string;
-      url: string;
-      title: string;
-    }
-  | {
-      type: 'TERM_SEARCH_OPEN';
-      term: string;
-      contextSnippet: string;
-      sourceUrl: string;
-      sourceTitle: string;
-      mode: 'search' | 'direct_ref';
-      targetUrl?: string;
-    }
-  | {
-      type: 'LINK_CLICK_INTENT';
-      href: string;
-      anchorText: string;
-      contextSnippet: string;
-      sourceUrl: string;
-      sourceTitle: string;
-    }
-  | {
-      type: 'TAKEAWAY_ADD';
-      text: string;
-      url: string;
-    }
-  | {
-      type: 'OPEN_SIDE_PANEL';
-    };
-
-/**
- * 流式输出采用长连接 Port（避免单次 sendMessage 超时或无法分片渲染）：
- * - portName: 'term-stream'       悬浮卡术语解释 SSE 流
- * - portName: 'trail-chat-stream' Side Panel 「Ask the Trail」与总结流
- */
 export type StreamPortEvent =
   | { type: 'chunk'; requestId: string; delta: string }
-  | { type: 'done'; requestId: string; fullText: string; usage?: { inputTokens: number; outputTokens: number } }
+  | {
+      type: 'done';
+      requestId: string;
+      fullText: string;
+      engine?: TermEngine;
+      sources?: TermSource[];
+      cached?: boolean;
+      promptPreview?: string;
+      fallbackReason?: string;
+      usage?: { inputTokens: number; outputTokens: number };
+    }
   | { type: 'error'; requestId: string; message: string };
-
-export type SwToPanelMessage =
-  | { type: 'TRAIL_UPDATED'; trailId: string }
-  | { type: 'ACTIVE_TAB_CHANGED'; tabId: number; nodeId?: string }
-  | { type: 'AI_STATUS_CHANGED'; state: AiAvailability };
 ```
 
 ---
@@ -257,12 +214,14 @@ export type AiAvailability =
   | 'downloading'
   | 'unavailable';
 
+export type TabGroupColor = chrome.tabGroups.TabGroup['color'];
+
 export interface ThoughtTrail {
   id: string;
   title: string;                     // 默认取根页面主题或首个搜索术语，支持用户重命名
   rootNodeId: string;
   activeGroupId?: number;            // 运行时动态绑定，仅在当前浏览器会话有效
-  color: chrome.tabGroups.ColorEnum;
+  color: TabGroupColor;
   status: 'active' | 'archived';
   createdAt: number;
   updatedAt: number;
@@ -278,8 +237,9 @@ export interface TrailNode {
   tabId?: number;                    // Tab 存活时有值，关闭后置 undefined
   dwellMs: number;                   // 累计有效前台停留时长（用于折叠误点噪音）
   isSearchHub: boolean;              // 是否为 Google/Bing/Kagi/Perplexity/百度等搜索中转页
-  lookups: TermLookup[];             // 本页原地查过但未开新页的术语微注脚
+  lookups: TermLookup[];             // 本页原地查过但未开新页的术语微注脚（含 TextQuoteSelector）
   keyTakeaways: string[];            // 用户主动摘录的收获句
+  pageSummary?: string;              // ≤1500 字页内/PDF 摘要，供 Ask the Trail 与历史检索
   anchorScopeId?: string;            // 同 URL 多帖场景（如 x.com/home）的独立锚点 ID
   createdAt: number;
   lastActiveAt: number;
@@ -337,7 +297,13 @@ export interface PendingIntent {
 export interface SessionHotState {
   tabToNode: Record<number, { trailId: string; nodeId: string }>;
   groupToTrail: Record<number, string>;
+  scopeToTrail?: Record<string, { trailId: string; nodeId: string }>;
+  pendingRedirects?: Record<number, { shortUrl: string; startedAt: number }>;
   activeFocus?: { tabId: number; nodeId: string; enteredAt: number };
+  activeFocusByWindow?: Record<
+    number,
+    { tabId: number; nodeId: string; enteredAt: number }
+  >;
   pendingIntents: PendingIntent[];
 }
 
@@ -390,8 +356,12 @@ export interface LocalUsageStats {
 2. **视口懒加载与预标实体**：借助 `IntersectionObserver` 仅扫描进入视口的段落，用 `Intl.Segmenter` 本地预分词配合实体规则找出**专名、缩写、行业黑话**（借鉴 Wiseone Focus 预识别理念，不必干等用户划词）。
 3. **术语高亮绘制（Light DOM 双轨 CSS 注入）**：
    - 遍历文本节点（`TreeWalker` `SHOW_TEXT`）计算每个术语首次出现的 `Range`，同时生成 W3C `TextQuoteSelector { exact, prefix, suffix }` 便于持久化回标。
-   - 将所有 `Range` 放入 `new Highlight(...ranges)` 并调用 `CSS.highlights.set('term-trail-hl', highlight)`。
-   - **重要**：`::highlight(term-trail-hl)` 伪元素规则绝不能只写在 Shadow Root 中（否则无法命中宿主正文 `TextNode`）。Content Script 须通过 `new CSSStyleSheet()` + `document.adoptedStyleSheets`（旧环境回退 `<style data-term-trail-hl>`）向 **Light DOM** 注入：`::highlight(term-trail-hl) { text-decoration: underline dotted rgba(36, 82, 122, 0.72); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }`。
+   - 将所有 `Range` 按语义分层注入 Light DOM `CSS.highlights`（共 **4 个 Highlight 层**）：
+     - `term-trail-hl`：常规预标术语（岩蓝 `rgba(36, 82, 122, 0.72)` 点状下划线）。
+     - `term-trail-hl-blindspot`：跨会话查询 `>= 2` 次的未掌握盲区词（朱砂 `rgba(159, 57, 37, 0.82)` `2px` 实线 + `8%` 底晕，扫描优先级最高）。
+     - `term-trail-hl-note`：经 W3C `TextQuoteSelector` 回标的历史微注脚（朱砂 `1.5px` 实线）。
+     - `term-trail-hl-active`：当前已打开悬浮卡所锚定的术语（岩蓝实线 + `17%` 底晕）。
+   - **重要**：`::highlight(...)` 伪元素规则绝不能只写在 Shadow Root 中（否则无法命中宿主正文 `TextNode`）。Content Script 须通过 `new CSSStyleSheet()` + `document.adoptedStyleSheets`（旧环境回退 `<style data-term-trail-hl>`）向 **Light DOM** 注入。
    - **完全不修改宿主 DOM 树**，避免破坏 React / Vue / Next.js 水合状态与虚拟滚动。
 4. **命中检测、防误触与手动划词兜底**：
    - 默认采用**轻点触发**（避免 Wiseone 悬停即弹在滚动网页时频繁误触）；提供可选「悬停 450ms 延迟预览」开关。
@@ -611,139 +581,78 @@ Content Script 优先监听 Chrome 102+ 原生 **`window.navigation` 的 `naviga
 
 ---
 
-## 6. 工程脚手架与可执行开发路径（M0–M5）
+### Chrome 159 实测踩坑与防御基线（M0–M5 固化）
+| 实测现象 / 坑 | 根因 | 已落地防御 |
+| --- | --- | --- |
+| Headless Chrome 159 下 `LanguageModel.availability()` / `Summarizer.availability()` 挂起 `>2s` | 无端侧模型宿主时 Promise 未快速 resolve | `checkNanoAvailability(2500)` 与 `checkSummarizerAvailability(2500)` 统一包裹 `Promise.race` 超时，UI 同步先行渲染 |
+| Options「已授权域名」列表出现 `http://*/*`、`https://*/*` | `chrome.permissions.getAll().origins` 会混入 `content_scripts.matches` | `origin-permissions.ts` 的 `STATIC_ORIGINS` 显式过滤 static 与 `http(s)://*/*` 通配符 |
+| 中英混排段落重复标注英文缩写、挤占长推名额 | `Intl.Segmenter('zh-CN')` 会一并吐出英文词 | `term-scanner.ts` `findCjkSpans()` 加 `CJK_ONLY_PATTERN.test(seg.segment)` 过滤，X 推文 `maxPerBlock` 升至 `6` |
+| `LINK_CLICK_INTENT` 与 `onCreatedNavigationTarget` 竞态 | 写 intent 前先 `await sessionStore.read()` 脱离串行锁 | `recordLinkClickIntent` 直接在 `sessionStore.update()` 互斥锁内读取并写入 |
+| 多窗口同时浏览导致停留时长双算 | 切换 Window B 标签页时误 flush 了 legacy `activeFocus`（属于 Window A） | `SessionHotState.activeFocusByWindow` 按 `windowId` 分槽隔离，`flushActiveFocusDwell` 仅清理匹配窗口的聚焦记录 |
+| Node 单测环境导入 `pdfjs-dist` 报 `DOMMatrix is not defined` | 主构建在模块求值期访问浏览器 `DOMMatrix` | `src/adapters/pdf.ts` 改为函数内动态 `import('pdfjs-dist')`（兼顾侧栏首屏懒加载），Node 单测注入 `pdfjs-dist/legacy/build/pdf.mjs` |
+| Linux CI 无 `unzip` 导致 ZIP 审计失效风险 | 依赖宿主机外部命令 | `scripts/audit-release-zip.mjs` 改用纯 Node 中央目录解析 + `zlib.inflateRawSync` |
 
-### 6.1 目录结构（WXT + TypeScript + Defuddle + Dexie.js + `@types/dom-chromium-ai`）
+---
+
+## 6. 工程结构、质量闸门与 M0–M5 落地总表
+
+### 6.1 实际目录结构
 
 ```text
-term-trail-extension/
+term-trail/
+├── .agents/skills/verify/SKILL.md   # 统一验证入口说明
+├── .github/workflows/ci.yml         # Private 仓 GCP self-hosted runner CI + gitleaks
 ├── docs/
-│   └── technical-spec.md          # 本文档（v1.3 封版）
-├── prototype/                     # 零依赖可交互原型（验证长文与 X 信息流）
-│   ├── index.html
-│   ├── styles.css
-│   └── app.js
-└── extension/                     # 正式工程目录（WXT）
-    ├── wxt.config.ts
-    ├── package.json               # 含 wxt, defuddle, dexie, pdfjs-dist, @types/dom-chromium-ai
+│   ├── technical-spec.md            # 本文档（v2.0 落地对齐版）
+│   └── privacy-policy.md            # Chrome Web Store 隐私说明
+├── prototype/                       # 零依赖可交互原型
+├── scripts/
+│   ├── verify-loop.mjs              # 零依赖 diff 路由验证器（verify-loop-ops v3 契约）
+│   ├── verify-loop.test.mjs         # verify-loop 与纯 Node ZIP 解析器单测
+│   ├── audit-release-zip.mjs        # 纯 Node 生产 zip 审计（权限/CSP/worker/零 CDN/零 rem/零泄漏）
+│   ├── e2e-chrome-smoke.mjs         # 真实 Chrome CDP 端到端冒烟（DAG/回标/PDF Worker/双窗口/盲区）
+│   └── check-staged-files.mjs       # staged 大文件门禁（> 1024 KB）
+└── extension/
+    ├── wxt.config.ts                # MV3 清单、最小权限与 build:publicAssets 本地 pdf.worker.min.mjs
+    ├── package.json                 # wxt 0.21.5, defuddle, dexie, pdfjs-dist 5.4.624, vitest, jsdom
     ├── src/
     │   ├── entrypoints/
-    │   │   ├── background.ts      # Service Worker 状态机、Intent Correlator、AI Router
-    │   │   ├── content.ts         # SiteAdapter 调度、CSS.highlights、createShadowRootUi
-    │   │   ├── sidepanel/         # 大纲链、SVG DAG、Ask the Trail、降噪开关、Markdown 导出
-    │   │   └── options/           # 双槽位 BYOK 配置、单域权限申请、Built-in AI 下载引导、排除域
+    │   │   ├── background.ts        # SW 编排、nano-window-bridge / term-stream / trail-chat-stream、PDF 拉流
+    │   │   ├── content/{index.ts,style.css} # SiteAdapter、4 层 CSS.highlights、312px px-only Shadow UI
+    │   │   ├── sidepanel/{index.html,main.ts,style.css} # 大纲链/SVG DAG/盲区、历史检索、PDF 卡片、Ask the Trail
+    │   │   └── options/{index.html,main.ts,style.css}   # 双槽位 BYOK、单域授权撤销、Nano 下载与用量统计
     │   ├── ai/
-    │   │   ├── router.ts          # Fast / Deep 双槽位路由、7 天缓存、Usage 统计
-    │   │   ├── prompts.ts         # 递进解释、缩写消歧、思维链综述、Ask the Trail 提示词
-    │   │   └── providers/         # builtin-nano.ts, openai-compat.ts, anthropic.ts, wiki-mdn.ts
+    │   │   ├── router.ts            # Fast/Deep 双槽路由、7 天缓存、收敛总结、Ask the Trail
+    │   │   ├── prompts.ts           # 递进解释、消歧、收敛报告、跨页问答提示词
+    │   │   ├── settings-store.ts    # chrome.storage.local 密钥隔离
+    │   │   ├── origin-permissions.ts # optional_host_permissions 单域授权与 STATIC_ORIGINS 过滤
+    │   │   ├── sse-parser.ts        # UTF-8 跨分片安全 SSE 解析
+    │   │   └── providers/           # builtin-nano, openai-compatible, anthropic, gemini-api, wiki-mdn
     │   ├── adapters/
-    │   │   ├── generic.ts         # Defuddle 正文抽取 + 文本密度门禁
-    │   │   ├── x-twitter.ts       # XAdapter（data-testid、捕获拦截、Quote 拼接、t.co 合并）
-    │   │   └── pdf.ts             # pdfjs-dist 文本层提取
+    │   │   ├── generic.ts           # Defuddle 克隆抽取 + 文本密度门禁 + 视口懒加载
+    │   │   ├── x-twitter.ts         # XAdapter（data-testid、捕获拦截、Quote 拼接、t.co 合并）
+    │   │   ├── registry.ts          # 适配器调度
+    │   │   └── pdf.ts               # Side Panel Window 懒加载 pdfjs-dist 文本层提取
     │   └── shared/
-    │       ├── models.ts          # ThoughtTrail / TrailNode / TrailEdge / AiSettings / SiteAdapter
-    │       ├── text-quote-anchor.ts # W3C TextQuoteSelector 计算与回标
-    │       ├── mastery.ts         # TermMasteryEntry 盲区计数与已懂静默
-    │       └── db.ts              # Dexie.js schema + chrome.storage.session 封装
-    └── tests/                     # 状态机/XAdapter/AI Router 单测 + Playwright 扩展 E2E
-```
+    │       ├── models.ts            # 全量类型与消息契约
+    │       ├── db.ts                # Dexie.js v2 六表 + SessionStateMutex + storage.session
+    │       ├── highlight-style.ts   # Light DOM 4 层 ::highlight() 注入
+    │       ├── term-scanner.ts      # Intl.Segmenter 中文过滤 + 盲区优先 + known 静默
+    │       ├── text-quote-anchor.ts # W3C TextQuoteSelector 捕获与回标
+    │       ├── trail-graph.ts       # 搜索折叠、短停留隐藏、零重叠分层 SVG DAG
+    │       ├── trail-search.ts      # 历史思维链多关键词全文检索
+    │       ├── mastery.ts           # 盲区计数（>=2）、已懂静默、复习卡草稿导出
+    │       ├── export-markdown.ts   # Mermaid 思维链 Markdown 导出
+    │       ├── url-utils.ts         # URL 规范化、搜索页识别、短链识别
+    │       └── privacy.ts           # 默认隐私排除域
+    └── tests/                       # 16 个单测/fuzz/manifest 守卫套件
 
-### 6.2 开发路线图与前置风险验证原则
+### 6.2 M0–M5 交付与验证总表（2026-12-28）
 
-```mermaid
-flowchart LR
-  M0["M0: 工程底座与存储分层 (1-2d)"] --> M1["M1: 通用读词与零竞态成组闭环 (3-4d)"]
-  M1 --> M2["M2: SiteAdapter 与 X 深度适配 (3-4d)"]
-  M2 --> M3["M3: 端侧 AI 与 BYOK 双槽路由 (3-4d)"]
-  M3 --> M4["M4: 降噪 DAG 与深度 AI 及 PDF (3-4d)"]
-  M4 --> M5["M5: 盲区资产与多窗口发布准备 (2-3d)"]
-```
-
-> **前置最高风险验证原则**：在 M0–M2 阶段**不急着接大模型或做复杂图谱 UI**，先集中击穿三个最容易推翻架构的真实浏览器风险——① **MV3 Service Worker 30 秒休眠后的状态恢复**；② **确定性 `create → group → search` 零竞态成组**；③ **真实 `x.com/home` 下的捕获拦截防误跳与虚拟滚动 Range 回收**。这三个基座跑稳后，M3–M5 只是干净地往上叠功能。
-
-### 6.3 分里程碑执行计划（M0–M5）
-
-#### M0：WXT 底座、存储分层与质量闸门（1–2 天）
-- **前置依赖**：无（基于已确认的 Spec v1.3 与原型基线）。
-- **核心交付**：
-  - 初始化 `extension/` WXT + TypeScript 工程，配置 `minimum_chrome_version: "142"`、最小静态 `host_permissions`、`optional_host_permissions`、CSP 与默认隐私排除域；
-  - 实现 `shared/models.ts`、`shared/db.ts`（Dexie.js 六表 + `chrome.storage.session` 热映射封装 + `SessionStateMutex` 串行锁）；
-  - 搭好最小 `background.ts` / `content.ts` / `sidepanel/` 骨架、Light DOM `adoptedStyleSheets` 高亮样式注入与 `vitest` / `tsc --noEmit` 检查。
-- **退出验收标准（Exit Criteria）**：
-  - `extension/.output/chrome-mv3` 可直接载入本机 Chrome 159（开发者模式）无报错；
-  - 手动触发 Service Worker 终止（DevTools Stop）后，重新唤醒能无损读取 `storage.session` 热映射；
-  - `SessionStateMutex` 并发写入单测通过，不丢键；
-  - Light DOM `::highlight(term-trail-hl)` 在宿主页面正常着线；
-  - 从 Content Script 点击测试按钮可零 `await` 调起 `chrome.sidePanel.open()`。
-- **验证门禁**：`npm run typecheck && npm run test` + 手动加载检查 Console 0 报错。
-
-#### M1：通用页读词 + 零竞态成组 + Side Panel 大纲闭环（3–4 天）
-- **前置依赖**：M0 完成。
-- **核心交付**：
-  - `adapters/generic.ts`：接入 Defuddle + 文本密度门禁 + `Intl.Segmenter` 本地预标 + `CSS.highlights` + `highlightsFromPoint()`；
-  - `createShadowRootUi` 固定宽 `312px` 悬浮释义卡（先接 Wiki/MDN 兜底摘要 + 手动划词）；
-  - 完整 `create → group → search` 零竞态成组流、`PendingIntent` 归因状态机（区分 `link` 与 `typed`）；
-  - Side Panel 大纲链（跳转 / 恢复已关闭 Tab / 收束摘录 / 导出含 Mermaid 的 Markdown）。
-- **退出验收标准（Exit Criteria）**：
-  - 在 Wikipedia、MDN、个人博客等 5 类 T1 网站上实现零 DOM 侵入标注（无 React 水合报错）；
-  - 连续触发 10 次「组内搜索深挖」100% 精准成组无串组；`sourceTab.pinned === true` 建组不报错；`about:blank` 不生成幽灵节点；地址栏手输无关 URL 100% 脱离不拉组；
-  - 关闭已探索 Tab 后从 Side Panel 点击可恢复并重绑原组。
-- **验证门禁**：归因状态机与 URL 规范化单测全绿 + Playwright 加载扩展实测 T1 闭环。
-
-#### M2：`SiteAdapter` 与 X (Twitter) 深度专项适配（3–4 天）
-- **前置依赖**：M1 完成。
-- **核心交付**：
-  - 抽出 6 方法 `SiteAdapter` 协议并迁移 `GenericAdapter`；
-  - 实现 `adapters/x-twitter.ts`：`data-testid` 稳定锚点、`capture: true` 命中高亮拦截整卡跳转、虚拟滚动 `isConnected` Range 清理、「显示更多」增量补标；
-  - `x.com/home` 按 `/status/<id>` `scopeId` 自动分建多条独立思维链与 Tab Group；
-  - Quote Tweet + Thread 首楼语境拼接、`t.co` 302 重定向合并、X Articles 长文支持。
-- **退出验收标准（Exit Criteria）**：
-  - 在真实 `x.com/home` 连续滚动 10 屏无卡顿、无已卸载节点 Range 报错；
-  - 站内 SPA 路由切换（`home → status → article → home`）通过 `window.navigation` 正确执行 `dispose()` 与适配器重挂；
-  - 点高亮术语 100% 原地弹卡不误跳详情页，点推文空白区仍按 X 原生行为进详情；
-  - 在 `x.com/home` 先后对 2 条不同主题推文深挖，稳定生成 2 个独立颜色 Tab Group 与思维链；
-  - 点击 `t.co` 外链后思维链节点记录真实落地页 URL。
-- **验证门禁**：`XAdapter` 单元测试（DOM Fixture 覆盖短推/长推/Quote/Article）+ 真实 Chrome 159 `x.com` 回归。
-
-#### M3：端侧 AI + BYOK 双槽路由与流式引擎（3–4 天）
-- **前置依赖**：M1、M2 完成。
-- **核心交付**：
-  - `ai/providers/`：`builtin-nano.ts`（含 `availability() === 'downloadable'` 可见 UI 手势引导下载）、`openai-compat.ts`（兼容 OpenAI/OpenRouter/DeepSeek/Ollama）、`anthropic.ts`（必带 `anthropic-dangerous-direct-browser-access: true`）、`wiki-mdn.ts`；
-  - `ai/router.ts`：Fast / Deep 双槽位路由、7 天 IndexedDB 缓存、`LocalUsageStats` 月度 Token 统计；
-  - `chrome.runtime.Port` SSE 流式通道 + Options 设置页（单域 `optional_host_permissions` 动态授权、连通性测试、通俗/专业档位、`showPromptPreview`）；
-  - 接入「递进式术语解释」与「缩写搜索词自动消歧 + 组命名」。
-- **退出验收标准（Exit Criteria）**：
-  - 端侧 Nano 不可用时无缝回退 Wiki/MDN 或 BYOK；未填 Key 也能顺畅查词；
-  - Content Script 作用域与打包产物审查确认零 API Key 泄漏；
-  - 自定义网关保存时仅请求对应单域权限，官方 Anthropic 直连流式输出首字正常；
-  - 重复点击同一语境术语命中 IndexedDB 本地缓存（0 外部请求）。
-- **验证门禁**：`ai/router.ts` 缓存与降级单测 + Anthropic/OpenAI SSE 解析单测 + 本机 BYOK 与 Nano 实测。
-
-#### M4：降噪视图、W3C 回标、SVG DAG、深度 AI 与 PDF 支持（3–4 天）
-- **前置依赖**：M3 完成。
-- **核心交付**：
-  - Side Panel 完善「折叠搜索中转页」「隐藏 `< 3s` 短停留路过页」与纯 SVG DAG 分层关系图（含汇聚边）；
-  - `shared/text-quote-anchor.ts`：保存 `TextQuoteSelector`（`exact + prefix + suffix`），重访页面支持自动回标历史微注脚；
-  - Deep 槽位能力：「整条思维链收敛报告（含未解悬念/冲突检查 + Obsidian 双链导出）」与「Ask the Trail」跨组多页对比问答；
-  - `adapters/pdf.ts`：识别 `application/pdf` 后经 `pdfjs-dist` 提取文本层到 Side Panel 提供查词与摘要。
-- **退出验收标准（Exit Criteria）**：
-  - DAG 视图在 20+ 节点下无严重重叠且支持点击恢复；
-  - 同一文章页面轻微增删开头段落后，`TextQuoteSelector` 仍能准确回标已存注脚；
-  - 在 Chrome 内置 PDF 查看器打开论文 PDF 后，Side Panel 可正常展示文本摘录与术语释义；`pdf.worker.min.mjs` 本地打包无 CSP 报错；本地 `file:///*.pdf` 无权读取时给出清晰权限引导。
-- **验证门禁**：`TextQuoteSelector` 回标与搜索折叠单测 + PDF 提取样本验证 + 视觉对比度检查。
-
-#### M5：认知盲区资产、多窗口压测与发布准备（2–3 天）
-- **前置依赖**：M4 完成。
-- **核心交付**：
-  - `shared/mastery.ts`：跨会话盲区词计数（`>= 2` 次重点标注）、标记 `known` 后降权静默、高频盲区一键导出复习卡草稿；
-  - 历史思维链全文检索、多窗口 `windowId` 隔离、`chrome.tabGroups` 共享组（`shared: true`）与手动拖出压力测试；
-  - Chrome Web Store 打包检查、隐私说明文档与权限最小化审计。
-- **退出验收标准（Exit Criteria）**：
-  - 双 Chrome 窗口并行调研互不串组、侧栏各自聚焦；
-  - 导出 Obsidian Markdown 与复习卡草稿格式纯净可直接入库；
-  - 完整构建产物（`wxt zip`）通过权限、CSP 与无远程代码核查。
-- **验证门禁**：全量单测 + Playwright 扩展 E2E + `wxt zip` 生产构建验收。
-
-### 6.4 总期验收基线（MVP 对齐 M0–M2，完整 v1.0 对齐 M0–M5）
-- **可日常自用节点（M2 完成，约 8–10 个开发日）**：通用文章 + X 信息流双场景零侵入高亮、防误跳、按推文自动分建 Tab Group、Side Panel 大纲链与 Markdown 导出全打通。
-- **完整 v1.0 节点（M5 完成，约 17–21 个开发日）**：端侧 Nano + BYOK 双槽路由、递进解释/消歧/Ask the Trail、W3C 回标、SVG DAG、PDF 文本层、盲区沉淀与多窗口稳态全部验收通过。
+| 里程碑 | 分支 / PR | 状态 | 关键验证证据 |
+| --- | --- | --- | --- |
+| **M0** | `main` (`de765ba`) | 已合并 | WXT MV3 底座、Dexie 六表、`SessionStateMutex`、`verify-loop` + GCP Runner + `review-loop` 纳管 |
+| **M1 + M2** | PR #1 (`feat/core-mvp-highlights-tab-groups-x-adapter`) | Ready / CI + 审查中 | 通用站零 DOM 侵入高亮、零竞态成组、X 独立 Tab Group 与 `t.co` 302 合并 Chrome 159 实测通过 |
+| **M3** | PR #2 (`feat/ai-nano-byok-streaming-options`) | Draft（stacked on #1） | 双槽路由、7 天缓存、Anthropic/OpenAI SSE 实测通过、`manifest-guard` 零密钥泄漏 |
+| **M4** | PR #3 (`feat/dag-reanchor-deep-ai-pdf`) | Draft（stacked on #2） | 22 节点 DAG 零重叠、AI 收敛总结、Ask the Trail、`pdf.worker.min.mjs` 零 CSP 报错、开头插两段 `TextQuoteSelector` 回标实测通过 |
+| **M5 + 验证加固** | PR #4 (`feat/mastery-multiwindow-release-audit`) | Draft（stacked on #3） | `verify:full` 8/8 PASS（含纯 Node `audit-release-zip.mjs`）、`e2e-chrome-smoke.mjs` 实测双窗口隔离/盲区高亮/历史检索/0 异常、`gitleaks` 0 leaks |

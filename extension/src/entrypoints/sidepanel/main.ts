@@ -13,12 +13,17 @@ import {
 } from '../../ai/providers/builtin-nano';
 import { getDb } from '../../shared/db';
 import { exportTrailToMarkdown } from '../../shared/export-markdown';
+import {
+  BLIND_SPOT_THRESHOLD,
+  exportBlindSpotsToFlashcardsMarkdown,
+} from '../../shared/mastery';
 import type {
   NanoBridgeRequest,
   NanoBridgeResponse,
   StreamPortEvent,
   SwToPanelMessage,
   TermLookupResult,
+  TermMasteryEntry,
   ThoughtTrail,
   TrailChatStreamRequest,
   TrailChatTurn,
@@ -30,17 +35,26 @@ import {
   computeDagLayout,
   type DisplayEdge,
 } from '../../shared/trail-graph';
+import { searchTrails } from '../../shared/trail-search';
 import { formatDwellMs } from '../../shared/url-utils';
 
 const SETTINGS_KEY_HOVER = 'termTrailHoverPreview';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+const trailSearchInputEl = document.getElementById('trail-search-input') as HTMLInputElement;
+const searchMetaEl = document.getElementById('search-meta') as HTMLSpanElement;
 const trailBarEl = document.getElementById('trail-bar') as HTMLDivElement;
 const trailSelectEl = document.getElementById('trail-select') as HTMLSelectElement;
 const nodeCountEl = document.getElementById('node-count') as HTMLSpanElement;
 const viewControlsEl = document.getElementById('view-controls') as HTMLDivElement;
+const graphFiltersEl = document.getElementById('graph-filters') as HTMLDivElement;
 const viewOutlineBtnEl = document.getElementById('view-outline-btn') as HTMLButtonElement;
 const viewGraphBtnEl = document.getElementById('view-graph-btn') as HTMLButtonElement;
+const viewMasteryBtnEl = document.getElementById('view-mastery-btn') as HTMLButtonElement;
+const masteryViewEl = document.getElementById('mastery-view') as HTMLElement;
+const showKnownCheckboxEl = document.getElementById('show-known-checkbox') as HTMLInputElement;
+const exportCardsBtnEl = document.getElementById('export-cards-btn') as HTMLButtonElement;
+const masteryListEl = document.getElementById('mastery-list') as HTMLDivElement;
 const foldSearchCheckboxEl = document.getElementById('fold-search-checkbox') as HTMLInputElement;
 const hideBounceCheckboxEl = document.getElementById('hide-bounce-checkbox') as HTMLInputElement;
 const renameBtnEl = document.getElementById('rename-btn') as HTMLButtonElement;
@@ -93,13 +107,19 @@ const hoverCheckboxEl = document.getElementById('hover-preview-checkbox') as HTM
 const toastEl = document.getElementById('toast') as HTMLParagraphElement;
 
 let trails: ThoughtTrail[] = [];
+let filteredTrails: ThoughtTrail[] = [];
+let allNodesCache: TrailNode[] = [];
+let allMasteryEntries: TermMasteryEntry[] = [];
 let selectedTrailId = '';
+let currentWindowId: number | undefined;
 let activeTabId: number | undefined;
 let activeTabUrl = '';
 let activeTabTitle = '';
-let panelView: 'outline' | 'graph' = 'outline';
+let panelView: 'outline' | 'graph' | 'mastery' = 'outline';
 let foldSearch = true;
 let hideBounce = true;
+let showKnown = false;
+let searchQuery = '';
 let currentMarkdown = '';
 let currentDrawerFilenameSuffix = '';
 let currentNodes: TrailNode[] = [];
@@ -130,12 +150,14 @@ function showToast(text: string): void {
 }
 
 function getSelectedTrail(): ThoughtTrail | undefined {
-  return trails.find((t) => t.id === selectedTrailId) ?? trails[0];
+  const pool = filteredTrails.length > 0 || searchQuery.trim() ? filteredTrails : trails;
+  return pool.find((t) => t.id === selectedTrailId) ?? pool[0];
 }
 
 function renderTrailSelector(): void {
+  const pool = searchQuery.trim() ? filteredTrails : trails;
   trailSelectEl.textContent = '';
-  for (const trail of trails) {
+  for (const trail of pool) {
     const opt = document.createElement('option');
     opt.value = trail.id;
     opt.textContent = trail.title;
@@ -217,6 +239,7 @@ function renderOutline(
         type: 'PANEL_FOCUS_OR_RESTORE_NODE',
         trailId: trail.id,
         nodeId: node.id,
+        windowId: currentWindowId,
       });
     });
 
@@ -472,6 +495,7 @@ function renderGraph(
         type: 'PANEL_FOCUS_OR_RESTORE_NODE',
         trailId: trail.id,
         nodeId: posNode.node.id,
+        windowId: currentWindowId,
       });
     });
     svg.append(g);
@@ -482,14 +506,83 @@ function renderGraph(
   renderHiddenSummary(display.hiddenStats);
 }
 
-function renderActiveView(trail: ThoughtTrail): void {
+function renderMasteryView(): void {
+  masteryListEl.textContent = '';
+  const visible = allMasteryEntries.filter((entry) =>
+    showKnown ? true : entry.status === 'learning'
+  );
+  if (visible.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'mastery-empty';
+    empty.textContent = showKnown
+      ? '还没有查询过任何术语。'
+      : '暂无待复习的盲区词。反复查阅同一术语（≥ 2 次）会自动沉淀在这里。';
+    masteryListEl.append(empty);
+    return;
+  }
+
+  for (const entry of visible) {
+    const isKnown = entry.status === 'known';
+    const isBlind = !isKnown && entry.lookupCount >= BLIND_SPOT_THRESHOLD;
+    const row = document.createElement('article');
+    row.className = 'mastery-item';
+    if (isBlind) row.classList.add('is-blindspot');
+    if (isKnown) row.classList.add('is-known');
+
+    const info = document.createElement('div');
+    info.className = 'mastery-info';
+    const term = document.createElement('strong');
+    term.className = 'mastery-term';
+    term.textContent = entry.term;
+    const meta = document.createElement('span');
+    meta.className = 'mastery-meta';
+    meta.textContent = isKnown
+      ? `已懂 · 历史查阅 ${entry.lookupCount} 次`
+      : isBlind
+        ? `盲区词 · 已查 ${entry.lookupCount} 次`
+        : `学习中 · 已查 ${entry.lookupCount} 次`;
+    info.append(term, meta);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mini-btn';
+    btn.textContent = isKnown ? '恢复学习' : '标为已懂';
+    btn.addEventListener('click', async () => {
+      await chrome.runtime.sendMessage({
+        type: 'TERM_MASTERY_SET',
+        term: entry.term,
+        status: isKnown ? 'learning' : 'known',
+      });
+      await refreshAll();
+      showToast(isKnown ? '已恢复标注' : '已标记为已懂并静默高亮');
+    });
+
+    row.append(info, btn);
+    masteryListEl.append(row);
+  }
+}
+
+function renderActiveView(trail?: ThoughtTrail): void {
   viewOutlineBtnEl.classList.toggle('is-active', panelView === 'outline');
   viewOutlineBtnEl.setAttribute('aria-selected', String(panelView === 'outline'));
   viewGraphBtnEl.classList.toggle('is-active', panelView === 'graph');
   viewGraphBtnEl.setAttribute('aria-selected', String(panelView === 'graph'));
+  viewMasteryBtnEl.classList.toggle('is-active', panelView === 'mastery');
+  viewMasteryBtnEl.setAttribute('aria-selected', String(panelView === 'mastery'));
 
-  outlineViewEl.hidden = panelView !== 'outline';
-  graphViewEl.hidden = panelView !== 'graph';
+  graphFiltersEl.hidden = panelView === 'mastery';
+  outlineViewEl.hidden = panelView !== 'outline' || !trail;
+  graphViewEl.hidden = panelView !== 'graph' || !trail;
+  masteryViewEl.hidden = panelView !== 'mastery';
+  if (panelView === 'mastery') {
+    hiddenSummaryEl.hidden = true;
+    renderMasteryView();
+    return;
+  }
+  if (!trail) {
+    hiddenSummaryEl.hidden = true;
+    return;
+  }
 
   if (panelView === 'outline') {
     renderOutline(trail, currentNodes, currentEdges);
@@ -766,38 +859,54 @@ pdfLookupSearchBtnEl.addEventListener('click', () => {
 
 async function refreshAll(): Promise<void> {
   const db = getDb();
-  const [tabs, allTrails] = await Promise.all([
-    chrome.tabs.query({ active: true, currentWindow: true }),
+  const tabQuery: chrome.tabs.QueryInfo =
+    currentWindowId !== undefined
+      ? { active: true, windowId: currentWindowId }
+      : { active: true, currentWindow: true };
+  const [tabs, allTrails, allNodes, masteryEntries] = await Promise.all([
+    chrome.tabs.query(tabQuery),
     db.trails.orderBy('updatedAt').reverse().toArray(),
+    db.nodes.toArray(),
+    db.termMastery.orderBy('lookupCount').reverse().toArray(),
   ]);
   const activeTab = tabs[0];
   activeTabId = activeTab?.id;
   activeTabUrl = activeTab?.url ?? '';
   activeTabTitle = activeTab?.title ?? '';
   trails = allTrails;
+  allNodesCache = allNodes;
+  allMasteryEntries = masteryEntries;
+
+  const searchHits = searchTrails(searchQuery, trails, allNodesCache);
+  filteredTrails = searchHits.map((h) => h.trail);
+  if (searchQuery.trim()) {
+    searchMetaEl.hidden = false;
+    searchMetaEl.textContent = `${filteredTrails.length} 条`;
+  } else {
+    searchMetaEl.hidden = true;
+  }
 
   void refreshPdfCard(activeTabUrl, activeTabTitle);
 
-  if (trails.length === 0) {
+  const pool = searchQuery.trim() ? filteredTrails : trails;
+  if (pool.length === 0) {
     selectedTrailId = '';
     currentNodes = [];
     currentEdges = [];
     trailBarEl.hidden = true;
-    viewControlsEl.hidden = true;
+    viewControlsEl.hidden = false;
     renameBtnEl.hidden = true;
     renameFormEl.hidden = true;
-    emptyStateEl.hidden = false;
-    outlineViewEl.hidden = true;
-    graphViewEl.hidden = true;
-    hiddenSummaryEl.hidden = true;
+    emptyStateEl.hidden = panelView === 'mastery';
     askDrawerEl.hidden = true;
     summaryBtnEl.disabled = true;
     exportBtnEl.disabled = true;
+    renderActiveView(undefined);
     return;
   }
 
-  if (!trails.some((t) => t.id === selectedTrailId)) {
-    selectedTrailId = trails[0]?.id ?? '';
+  if (!pool.some((t) => t.id === selectedTrailId)) {
+    selectedTrailId = pool[0]?.id ?? '';
   }
 
   const trail = getSelectedTrail();
@@ -826,6 +935,11 @@ async function refreshAll(): Promise<void> {
   }
 }
 
+trailSearchInputEl.addEventListener('input', () => {
+  searchQuery = trailSearchInputEl.value;
+  void refreshAll();
+});
+
 trailSelectEl.addEventListener('change', () => {
   selectedTrailId = trailSelectEl.value;
   openTakeawayNodeId = null;
@@ -834,14 +948,39 @@ trailSelectEl.addEventListener('change', () => {
 
 viewOutlineBtnEl.addEventListener('click', () => {
   panelView = 'outline';
-  const trail = getSelectedTrail();
-  if (trail) renderActiveView(trail);
+  renderActiveView(getSelectedTrail());
 });
 
 viewGraphBtnEl.addEventListener('click', () => {
   panelView = 'graph';
-  const trail = getSelectedTrail();
-  if (trail) renderActiveView(trail);
+  renderActiveView(getSelectedTrail());
+});
+
+viewMasteryBtnEl.addEventListener('click', () => {
+  panelView = 'mastery';
+  emptyStateEl.hidden = true;
+  renderActiveView(getSelectedTrail());
+});
+
+showKnownCheckboxEl.addEventListener('change', () => {
+  showKnown = showKnownCheckboxEl.checked;
+  renderMasteryView();
+});
+
+exportCardsBtnEl.addEventListener('click', async () => {
+  const cacheEntries = await getDb().termCache.toArray();
+  currentMarkdown = exportBlindSpotsToFlashcardsMarkdown(
+    allMasteryEntries,
+    allNodesCache,
+    cacheEntries
+  );
+  activeSummaryReqId = null;
+  currentDrawerFilenameSuffix = '-flashcards';
+  drawerTitleEl.textContent = '认知盲区复习卡草稿';
+  drawerMetaEl.hidden = false;
+  drawerMetaEl.textContent = '可直接复制粘贴至 Obsidian 或 Anki';
+  exportPreEl.textContent = currentMarkdown;
+  exportDrawerEl.hidden = false;
 });
 
 foldSearchCheckboxEl.addEventListener('change', () => {
@@ -885,7 +1024,10 @@ renameFormEl.addEventListener('submit', async (ev) => {
 });
 
 toggleHlBtnEl.addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'PANEL_TOGGLE_HIGHLIGHTS' });
+  await chrome.runtime.sendMessage({
+    type: 'PANEL_TOGGLE_HIGHLIGHTS',
+    windowId: currentWindowId,
+  });
   showToast('已切换当前页高亮');
 });
 
@@ -1118,15 +1260,30 @@ hoverCheckboxEl.addEventListener('change', async () => {
 chrome.runtime.onMessage.addListener((rawMsg: unknown) => {
   const msg = rawMsg as SwToPanelMessage | undefined;
   if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'TRAIL_UPDATED') {
+  if (msg.type === 'TRAIL_UPDATED' || msg.type === 'MASTERY_UPDATED') {
     void refreshAll();
   } else if (msg.type === 'ACTIVE_TAB_CHANGED') {
+    if (
+      msg.windowId !== undefined &&
+      currentWindowId !== undefined &&
+      msg.windowId !== currentWindowId
+    ) {
+      return;
+    }
     activeTabId = msg.tabId;
     void refreshAll();
   }
 });
 
 async function init(): Promise<void> {
+  try {
+    if (typeof chrome.windows?.getCurrent === 'function') {
+      const win = await chrome.windows.getCurrent();
+      currentWindowId = win.id;
+    }
+  } catch {
+    currentWindowId = undefined;
+  }
   try {
     const stored = await chrome.storage.local.get(SETTINGS_KEY_HOVER);
     hoverCheckboxEl.checked = Boolean(stored[SETTINGS_KEY_HOVER]);

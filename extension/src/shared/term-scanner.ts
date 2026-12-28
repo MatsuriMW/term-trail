@@ -136,22 +136,21 @@ function findEnglishSpans(
 
   let m: RegExpExecArray | null;
   while ((m = phraseRe.exec(text)) !== null) {
-    let phrase = m[0];
-    let start = m.index;
-    const rawWords = phrase.split(/\s+/);
+    const rawPhrase = m[0];
+    const tokenMatches = [...rawPhrase.matchAll(/[A-Za-z0-9-]+/g)];
     let left = 0;
-    let right = rawWords.length;
-    while (left < right && EN_STOP_WORDS.has(rawWords[left]!.toLowerCase())) {
-      start += rawWords[left]!.length + 1;
+    let right = tokenMatches.length;
+    while (left < right && EN_STOP_WORDS.has(tokenMatches[left]![0].toLowerCase())) {
       left++;
     }
-    while (right > left && EN_STOP_WORDS.has(rawWords[right - 1]!.toLowerCase())) {
+    while (right > left && EN_STOP_WORDS.has(tokenMatches[right - 1]![0].toLowerCase())) {
       right--;
     }
-    const trimmedWords = rawWords.slice(left, right);
-    if (trimmedWords.length < 2) continue;
-    phrase = trimmedWords.join(' ');
-    const end = start + phrase.length;
+    if (right - left < 2) continue;
+    const start = m.index + tokenMatches[left]!.index!;
+    const lastTok = tokenMatches[right - 1]!;
+    const end = m.index + lastTok.index! + lastTok[0].length;
+    const phrase = text.slice(start, end).replace(/\s+/g, ' ');
     results.push({ term: phrase, start, end });
     occupied.push([start, end]);
   }
@@ -253,6 +252,8 @@ export function scanBlockForTerms(
     maxPerBlock?: number;
     maxTotal?: number;
     currentCount?: number;
+    knownTerms?: Set<string>;
+    blindSpotTerms?: Set<string>;
   } = {}
 ): ScannedTermMatch[] {
   const maxPerBlock = options.maxPerBlock ?? 3;
@@ -260,6 +261,9 @@ export function scanBlockForTerms(
   const currentCount = options.currentCount ?? 0;
   const remaining = Math.min(maxPerBlock, maxTotal - currentCount);
   if (remaining <= 0) return [];
+
+  const knownTerms = options.knownTerms;
+  const blindSpotTerms = options.blindSpotTerms;
 
   const doc = blockEl.ownerDocument ?? document;
   const walker = doc.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
@@ -279,9 +283,11 @@ export function scanBlockForTerms(
     },
   });
 
-  const matches: ScannedTermMatch[] = [];
+  const collected: Array<ScannedTermMatch & { priority: number; order: number }> = [];
+  const localSeen = new Set<string>();
+  let order = 0;
   let textNode: Node | null = walker.nextNode();
-  while (textNode && matches.length < remaining) {
+  while (textNode) {
     const text = textNode.textContent ?? '';
     const insideInlineCode = textNode.parentElement?.tagName === 'CODE';
     const spans = [
@@ -290,25 +296,36 @@ export function scanBlockForTerms(
     ].sort((a, b) => a.start - b.start);
 
     for (const span of spans) {
-      if (matches.length >= remaining) break;
       const normalized = span.term.toLowerCase();
-      if (seenNormalized.has(normalized)) continue;
+      if (knownTerms?.has(normalized)) continue;
+      if (seenNormalized.has(normalized) || localSeen.has(normalized)) continue;
       if (span.end > text.length) continue;
 
       const range = doc.createRange();
       range.setStart(textNode, span.start);
       range.setEnd(textNode, span.end);
-      seenNormalized.add(normalized);
-      matches.push({
+      localSeen.add(normalized);
+      collected.push({
         term: span.term,
         normalizedTerm: normalized,
         range,
+        priority: blindSpotTerms?.has(normalized) ? 0 : 1,
+        order: order++,
       });
     }
     textNode = walker.nextNode();
   }
 
-  return matches;
+  collected.sort((a, b) => a.priority - b.priority || a.order - b.order);
+  const picked = collected.slice(0, remaining);
+  for (const item of picked) {
+    seenNormalized.add(item.normalizedTerm);
+  }
+  return picked.map(({ term, normalizedTerm, range }) => ({
+    term,
+    normalizedTerm,
+    range,
+  }));
 }
 
 export function hitTestTermRanges(

@@ -4,6 +4,7 @@ import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 import { selectSiteAdapter } from '../../adapters/registry';
 import {
   TERM_HIGHLIGHT_ACTIVE_NAME,
+  TERM_HIGHLIGHT_BLINDSPOT_NAME,
   TERM_HIGHLIGHT_NAME,
   TERM_HIGHLIGHT_NOTE_NAME,
   injectHighlightStyles,
@@ -12,6 +13,7 @@ import {
 import type {
   AnchorIdentity,
   ExplanationDepth,
+  MasterySnapshot,
   PublicAiPreferences,
   SiteAdapter,
   StreamPortEvent,
@@ -135,6 +137,9 @@ export default defineContentScript({
     let scannedLengthByBlock = new WeakMap<Element, number>();
     let streamPort: chrome.runtime.Port | null = null;
     let reportedSummaryUrls = new Set<string>();
+    let knownTerms = new Set<string>();
+    let blindSpotTerms = new Set<string>();
+    let lookupCountsByTerm: Record<string, number> = {};
 
     try {
       const stored = await chrome.storage.local.get(SETTINGS_KEY_HOVER);
@@ -170,8 +175,35 @@ export default defineContentScript({
     let sourcesWrapEl: HTMLElement | null = null;
     let sourcesListEl: HTMLElement | null = null;
     let noteBtnEl: HTMLButtonElement | null = null;
+    let knownBtnEl: HTMLButtonElement | null = null;
     let depthPlainBtnEl: HTMLButtonElement | null = null;
     let depthTechBtnEl: HTMLButtonElement | null = null;
+
+    const rescanWithCurrentMastery = (): void => {
+      if (!adapter || !highlightEnabled) return;
+      scannedLengthByBlock = new WeakMap<Element, number>();
+      syncAdapterHighlights();
+      refreshHighlightRegistry();
+    };
+
+    const loadMasterySnapshot = async (): Promise<void> => {
+      try {
+        const resp = (await chrome.runtime.sendMessage({
+          type: 'MASTERY_GET_SNAPSHOT',
+        })) as { ok?: boolean; snapshot?: MasterySnapshot };
+        if (resp?.ok && resp.snapshot) {
+          knownTerms = new Set(resp.snapshot.knownTerms.map((t) => t.toLowerCase()));
+          blindSpotTerms = new Set(
+            resp.snapshot.blindSpots.map((e) => e.normalizedTerm.toLowerCase())
+          );
+          lookupCountsByTerm = { ...resp.snapshot.countsByNormalized };
+          rescanWithCurrentMastery();
+        }
+      } catch {
+        // Keep empty sets if SW is waking up.
+      }
+    };
+    void loadMasterySnapshot();
 
     const disconnectStreamPort = (): void => {
       try {
@@ -184,22 +216,36 @@ export default defineContentScript({
 
     const refreshHighlightRegistry = (): void => {
       if (!CSS.highlights || typeof Highlight !== 'function') return;
-      matches = matches.filter((m) => m.range.startContainer.isConnected);
+      matches = matches.filter(
+        (m) => m.range.startContainer.isConnected && !knownTerms.has(m.normalizedTerm)
+      );
       savedNoteMatches = savedNoteMatches.filter(
         (m) => m.range.startContainer.isConnected
       );
       if (!highlightEnabled) {
         CSS.highlights.delete(TERM_HIGHLIGHT_NAME);
+        CSS.highlights.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
         CSS.highlights.delete(TERM_HIGHLIGHT_NOTE_NAME);
         return;
       }
-      if (matches.length === 0) {
+      const regularRanges: Range[] = [];
+      const blindRanges: Range[] = [];
+      for (const m of matches) {
+        if (blindSpotTerms.has(m.normalizedTerm)) {
+          blindRanges.push(m.range);
+        } else {
+          regularRanges.push(m.range);
+        }
+      }
+      if (regularRanges.length === 0) {
         CSS.highlights.delete(TERM_HIGHLIGHT_NAME);
       } else {
-        CSS.highlights.set(
-          TERM_HIGHLIGHT_NAME,
-          new Highlight(...matches.map((m) => m.range))
-        );
+        CSS.highlights.set(TERM_HIGHLIGHT_NAME, new Highlight(...regularRanges));
+      }
+      if (blindRanges.length === 0) {
+        CSS.highlights.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
+      } else {
+        CSS.highlights.set(TERM_HIGHLIGHT_BLINDSPOT_NAME, new Highlight(...blindRanges));
       }
       if (savedNoteMatches.length === 0) {
         CSS.highlights.delete(TERM_HIGHLIGHT_NOTE_NAME);
@@ -351,6 +397,8 @@ export default defineContentScript({
           maxPerBlock,
           maxTotal: MAX_ACTIVE_TERMS,
           currentCount: matches.length,
+          knownTerms,
+          blindSpotTerms,
         });
         for (const entry of found) {
           matches.push({
@@ -599,8 +647,15 @@ export default defineContentScript({
       };
 
       titleEl.textContent = term;
-      sourceEl.textContent = '正在生成释义…';
+      const priorCount = lookupCountsByTerm[term.trim().toLowerCase()] ?? 0;
+      sourceEl.textContent =
+        priorCount >= 2 ? `已查 ${priorCount} 次 · 盲区词 · 正在生成释义…` : '正在生成释义…';
       sourceEl.removeAttribute('title');
+      if (knownBtnEl) {
+        const isKnown = knownTerms.has(term.trim().toLowerCase());
+        knownBtnEl.disabled = isKnown;
+        knownBtnEl.textContent = isKnown ? '已懂' : '已掌握';
+      }
       descEl.textContent = '正在连接推理槽位…';
       descEl.classList.add('is-loading');
       contextEl.textContent = contextSnippet || '当前未提取到段落语境。';
@@ -608,7 +663,7 @@ export default defineContentScript({
       previewWrapEl.hidden = true;
       previewWrapEl.open = false;
       noteBtnEl.disabled = false;
-      noteBtnEl.textContent = '记作本页注脚（不开新标签）';
+      noteBtnEl.textContent = '记为本页注脚';
       updateDepthButtons(depth);
 
       if (
@@ -780,7 +835,7 @@ export default defineContentScript({
         const noteBtn = document.createElement('button');
         noteBtn.type = 'button';
         noteBtn.className = 'tt-note-btn';
-        noteBtn.textContent = '记作本页注脚（不开新标签）';
+        noteBtn.textContent = '记为本页注脚';
         noteBtn.addEventListener('click', () => {
           if (!activeCardState) return;
           const explanation =
@@ -826,6 +881,32 @@ export default defineContentScript({
           noteBtn.textContent = '已记入本页思维链注脚';
         });
 
+        const secondaryRow = document.createElement('div');
+        secondaryRow.className = 'tt-secondary-actions';
+
+        const knownBtn = document.createElement('button');
+        knownBtn.type = 'button';
+        knownBtn.className = 'tt-known-btn';
+        knownBtn.textContent = '已掌握';
+        knownBtn.addEventListener('click', () => {
+          if (!activeCardState) return;
+          const term = activeCardState.term;
+          const norm = term.trim().toLowerCase();
+          knownTerms.add(norm);
+          blindSpotTerms.delete(norm);
+          matches = matches.filter((m) => m.normalizedTerm !== norm);
+          refreshHighlightRegistry();
+          void chrome.runtime.sendMessage({
+            type: 'TERM_MASTERY_SET',
+            term,
+            status: 'known',
+          });
+          knownBtn.disabled = true;
+          knownBtn.textContent = '已懂';
+        });
+
+        secondaryRow.append(noteBtn, knownBtn);
+
         card.append(
           head,
           depthRow,
@@ -834,7 +915,7 @@ export default defineContentScript({
           previewDetails,
           sourcesWrap,
           actions,
-          noteBtn
+          secondaryRow
         );
         container.append(card);
 
@@ -848,6 +929,7 @@ export default defineContentScript({
         sourcesWrapEl = sourcesWrap;
         sourcesListEl = sourcesList;
         noteBtnEl = noteBtn;
+        knownBtnEl = knownBtn;
         depthPlainBtnEl = plainBtn;
         depthTechBtnEl = techBtn;
 
@@ -875,9 +957,11 @@ export default defineContentScript({
       scannedLengthByBlock = new WeakMap<Element, number>();
       hideCard();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+      CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
 
       injectHighlightStyles(document);
+      void loadMasterySnapshot();
       let currentUrl: URL;
       try {
         currentUrl = new URL(location.href);
@@ -1068,6 +1152,7 @@ export default defineContentScript({
         if (!highlightEnabled) {
           hideCard();
           CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+          CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
           CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
         } else if (!adapter) {
           mountAdapter();
@@ -1075,6 +1160,8 @@ export default defineContentScript({
           syncAdapterHighlights();
           refreshHighlightRegistry();
         }
+      } else if (msg.type === 'MASTERY_UPDATED') {
+        void loadMasterySnapshot();
       } else if (msg.type === 'SPA_NAVIGATED') {
         handleSpaNavigation(msg.url);
       } else if (msg.type === 'SETTINGS_UPDATED') {
@@ -1116,6 +1203,7 @@ export default defineContentScript({
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
       hideCard();
       CSS.highlights?.delete(TERM_HIGHLIGHT_NAME);
+      CSS.highlights?.delete(TERM_HIGHLIGHT_BLINDSPOT_NAME);
       CSS.highlights?.delete(TERM_HIGHLIGHT_NOTE_NAME);
       removeHighlightStyles(document);
     });

@@ -58,11 +58,14 @@ function trimToSentences(rawText: string, maxChars = MAX_EXPLANATION_CHARS): str
 }
 
 function dedupeSources(sources: TermSource[], max = 3): TermSource[] {
-  const seen = new Set<string>();
+  const seenUrls = new Set<string>();
+  const seenLabels = new Set<string>();
   const result: TermSource[] = [];
   for (const src of sources) {
-    if (!src.url || seen.has(src.url)) continue;
-    seen.add(src.url);
+    const labelKey = src.label.trim().toLowerCase();
+    if (!src.url || seenUrls.has(src.url) || seenLabels.has(labelKey)) continue;
+    seenUrls.add(src.url);
+    seenLabels.add(labelKey);
     result.push(src);
     if (result.length >= max) break;
   }

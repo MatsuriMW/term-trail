@@ -24,6 +24,10 @@ import {
   type SessionStore,
   type TermTrailDb,
 } from '../shared/db';
+import {
+  readMasterySnapshot,
+  setTermMasteryStatus,
+} from '../shared/mastery';
 import type {
   ExplanationDepth,
   IncomingSwMessage,
@@ -120,7 +124,8 @@ export interface BackgroundDeps {
     slot: ModelSlotConfig
   ) => Promise<{ ok: boolean; latencyMs: number; detail: string }>;
   invokeWindowNano?: RouterDeps['invokeWindowNano'];
-  toggleActiveTabHighlights?: () => Promise<void>;
+  toggleActiveTabHighlights?: (windowId?: number) => Promise<void>;
+  broadcastToAllTabs?: (msg: SwToContentMessage) => Promise<void>;
 }
 
 function broadcastMessage(msg: SwToPanelMessage): void {
@@ -179,6 +184,23 @@ async function resolveTrailContextTerms(
   return picked;
 }
 
+function isExtensionPageSender(sender: chrome.runtime.MessageSender): boolean {
+  if (!sender.tab) return true;
+  if (
+    typeof chrome !== 'undefined' &&
+    chrome.runtime?.id &&
+    sender.id &&
+    sender.id !== chrome.runtime.id
+  ) {
+    return false;
+  }
+  const url = sender.url ?? '';
+  if (typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function') {
+    return url.startsWith(chrome.runtime.getURL(''));
+  }
+  return url.startsWith('chrome-extension://');
+}
+
 export function createBackgroundMessageListener(deps: BackgroundDeps) {
   return (
     rawMsg: unknown,
@@ -215,7 +237,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'AI_TEST_CONNECTION' && deps.testSlotConnection) {
-      if (sender.tab) {
+      if (!isExtensionPageSender(sender)) {
         sendResponse({
           ok: false,
           error: 'AI_TEST_CONNECTION is restricted to extension pages',
@@ -396,7 +418,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'PANEL_STORE_PAGE_SUMMARY' && deps.engine) {
-      if (sender.tab) {
+      if (!isExtensionPageSender(sender)) {
         sendResponse({
           ok: false,
           error: 'PANEL_STORE_PAGE_SUMMARY is restricted to extension pages',
@@ -420,7 +442,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'PDF_FETCH_BYTES') {
-      if (sender.tab) {
+      if (!isExtensionPageSender(sender)) {
         sendResponse({
           ok: false,
           error: 'PDF_FETCH_BYTES is restricted to extension pages',
@@ -491,6 +513,42 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
       return false;
     }
 
+    if (msg.type === 'MASTERY_GET_SNAPSHOT' && deps.db) {
+      void readMasterySnapshot(deps.db)
+        .then((snapshot) => sendResponse({ ok: true, snapshot }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'TERM_MASTERY_SET' && deps.db) {
+      if (
+        typeof msg.term !== 'string' ||
+        msg.term.trim().length === 0 ||
+        (msg.status !== 'known' && msg.status !== 'learning')
+      ) {
+        sendResponse({ ok: false, error: 'Invalid TERM_MASTERY_SET payload' });
+        return false;
+      }
+      void setTermMasteryStatus(deps.db, msg.term, msg.status)
+        .then(async (entry) => {
+          deps.broadcastToPanels?.({ type: 'MASTERY_UPDATED' });
+          await deps.broadcastToAllTabs?.({ type: 'MASTERY_UPDATED' });
+          sendResponse({ ok: true, entry });
+        })
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
     if (
       msg.type === 'PANEL_FOCUS_OR_RESTORE_NODE' &&
       deps.db &&
@@ -505,7 +563,8 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
             deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId }),
         },
         msg.trailId,
-        msg.nodeId
+        msg.nodeId,
+        msg.windowId
       )
         .then((tab) => sendResponse({ ok: Boolean(tab), tabId: tab?.id }))
         .catch((err: unknown) =>
@@ -545,7 +604,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
 
     if (msg.type === 'PANEL_TOGGLE_HIGHLIGHTS' && deps.toggleActiveTabHighlights) {
       void deps
-        .toggleActiveTabHighlights()
+        .toggleActiveTabHighlights(msg.windowId)
         .then(() => sendResponse({ ok: true }))
         .catch((err: unknown) =>
           sendResponse({
@@ -738,13 +797,22 @@ export default defineBackground(() => {
         db,
         invokeWindowNano,
       }),
-    toggleActiveTabHighlights: async () => {
-      const [activeTab] = await chrome.tabs.query({
-        active: true,
-        currentWindow: true,
-      });
+    toggleActiveTabHighlights: async (windowId) => {
+      const query: chrome.tabs.QueryInfo =
+        windowId !== undefined
+          ? { active: true, windowId }
+          : { active: true, currentWindow: true };
+      const [activeTab] = await chrome.tabs.query(query);
       if (activeTab?.id !== undefined) {
         relayToTab(activeTab.id, { type: 'TOGGLE_HIGHLIGHTS' });
+      }
+    },
+    broadcastToAllTabs: async (msg) => {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        if (tab.id !== undefined) {
+          relayToTab(tab.id, msg);
+        }
       }
     },
   });
@@ -867,7 +935,7 @@ export default defineBackground(() => {
 
     if (port.name === 'trail-chat-stream') {
       // Restrict cross-trail reads and Deep model invocations to extension pages.
-      if (port.sender?.tab) {
+      if (port.sender && !isExtensionPageSender(port.sender)) {
         try {
           port.disconnect();
         } catch {
@@ -1062,12 +1130,30 @@ export default defineBackground(() => {
     );
   });
 
-  chrome.tabs.onActivated.addListener(({ tabId }) => {
-    void engine.handleTabActivated(tabId);
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    void engine.handleTabActivated(tabId, windowId);
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
     void engine.handleTabRemoved(tabId);
+  });
+
+  chrome.tabGroups.onCreated.addListener((group) => {
+    void engine.handleTabGroupCreatedOrUpdated({
+      id: group.id,
+      windowId: group.windowId,
+      title: group.title,
+      shared: (group as chrome.tabGroups.TabGroup & { shared?: boolean }).shared,
+    });
+  });
+
+  chrome.tabGroups.onUpdated.addListener((group) => {
+    void engine.handleTabGroupCreatedOrUpdated({
+      id: group.id,
+      windowId: group.windowId,
+      title: group.title,
+      shared: (group as chrome.tabGroups.TabGroup & { shared?: boolean }).shared,
+    });
   });
 
   chrome.tabGroups.onRemoved.addListener((group) => {

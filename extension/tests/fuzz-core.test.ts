@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { parseSseStream } from '../src/ai/sse-parser';
 import {
@@ -7,9 +8,15 @@ import {
   type SessionStorageAdapter,
 } from '../src/shared/db';
 import { exportTrailToMarkdown } from '../src/shared/export-markdown';
-import type { TrailEdge, TrailNode } from '../src/shared/models';
+import { exportBlindSpotsToFlashcardsMarkdown } from '../src/shared/mastery';
+import type { TermMasteryEntry, ThoughtTrail, TrailEdge, TrailNode } from '../src/shared/models';
 import { isExcludedUrl } from '../src/shared/privacy';
+import {
+  captureTextQuoteSelector,
+  resolveTextQuoteSelector,
+} from '../src/shared/text-quote-anchor';
 import { buildDisplayGraph, computeDagLayout } from '../src/shared/trail-graph';
+import { searchTrails } from '../src/shared/trail-search';
 import { detectSearchHub, normalizeUrl } from '../src/shared/url-utils';
 
 function createRng(seed: number): () => number {
@@ -277,6 +284,68 @@ describe('Deterministic core fuzz invariants', () => {
           expect(overlaps).toBe(false);
         }
       }
+    }
+  });
+
+  it('TextQuoteSelector round-trips under randomized leading paragraph insertions', () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 8);
+    const runs = Math.min(iters, 30);
+
+    for (let r = 0; r < runs; r++) {
+      const root = document.createElement('article');
+      root.innerHTML = `<p>Intro ${r}.</p><p>Core engines apply PagedAttention_${r} for KV Cache paging.</p>`;
+      const p = root.querySelectorAll('p')[1]!;
+      const target = `PagedAttention_${r}`;
+      const textNode = p.firstChild!;
+      const start = (textNode.textContent ?? '').indexOf(target);
+      const range = document.createRange();
+      range.setStart(textNode, start);
+      range.setEnd(textNode, start + target.length);
+
+      const selector = captureTextQuoteSelector(range, root);
+      expect(selector?.exact).toBe(target);
+
+      const extraCount = 1 + Math.floor(rng() * 4);
+      for (let k = 0; k < extraCount; k++) {
+        const added = document.createElement('p');
+        added.textContent = `Prepended block ${r}-${k} with random length ${'x'.repeat(Math.floor(rng() * 40))}.`;
+        root.prepend(added);
+      }
+      const resolved = resolveTextQuoteSelector(selector!, root);
+      expect(resolved?.toString()).toBe(target);
+    }
+  });
+
+  it('searchTrails and exportBlindSpotsToFlashcardsMarkdown uphold privacy and filtering invariants', () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 9);
+    const runs = Math.min(iters, 40);
+
+    const trails: ThoughtTrail[] = [
+      { id: 't1', title: 'Alpha Research', rootNodeId: 'n1', color: 'blue', status: 'active', createdAt: 1, updatedAt: 10 },
+      { id: 't2', title: 'Beta Study', rootNodeId: 'n2', color: 'cyan', status: 'active', createdAt: 2, updatedAt: 20 },
+    ];
+    const nodes: TrailNode[] = [
+      { id: 'n1', trailId: 't1', url: 'https://example.com/a', normalizedUrl: 'https://example.com/a', title: 'Doc A', dwellMs: 5000, isSearchHub: false, lookups: [], keyTakeaways: ['uniqueTokenAlpha'], createdAt: 1, lastActiveAt: 1 },
+      { id: 'n2', trailId: 't2', url: 'https://example.com/b', normalizedUrl: 'https://example.com/b', title: 'Doc B', dwellMs: 5000, isSearchHub: false, lookups: [], keyTakeaways: ['uniqueTokenBeta'], createdAt: 2, lastActiveAt: 2 },
+    ];
+
+    for (let i = 0; i < runs; i++) {
+      const q = i % 2 === 0 ? '  UNIQUETOKENALPHA  ' : 'uniqueTokenBeta';
+      const hits = searchTrails(q, trails, nodes);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.trail.id).toBe(i % 2 === 0 ? 't1' : 't2');
+
+      const entries: TermMasteryEntry[] = [
+        { term: `Blind_${i}`, normalizedTerm: `blind_${i}`, lookupCount: 2 + Math.floor(rng() * 5), status: 'learning', lastLookedUpAt: i },
+        { term: `Known_${i}`, normalizedTerm: `known_${i}`, lookupCount: 5, status: 'known', lastLookedUpAt: i },
+        { term: `Once_${i}`, normalizedTerm: `once_${i}`, lookupCount: 1, status: 'learning', lastLookedUpAt: i },
+      ];
+      const md = exportBlindSpotsToFlashcardsMarkdown(entries, nodes, []);
+      expect(md).toContain(`[[Blind_${i}]]`);
+      expect(md).not.toContain(`[[Known_${i}]]`);
+      expect(md).not.toContain(`[[Once_${i}]]`);
     }
   });
 });

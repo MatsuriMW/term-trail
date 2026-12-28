@@ -58,30 +58,61 @@ export class TrailEngine {
   }
 
   private async flushActiveFocusDwell(
-    expectedTabId?: number
+    expectedTabId?: number,
+    windowId?: number
   ): Promise<void> {
     const nowMs = this.now();
-    let dwellTarget: { nodeId: string; elapsed: number } | null = null;
+    const dwellTargets: Array<{ nodeId: string; elapsed: number }> = [];
 
     await this.sessionStore.update((draft) => {
-      const focus = draft.activeFocus;
-      if (!focus) return;
-      if (expectedTabId !== undefined && focus.tabId !== expectedTabId) {
-        return;
+      draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+
+      let flushedTabId: number | undefined;
+      if (windowId !== undefined) {
+        const winFocus = draft.activeFocusByWindow[windowId];
+        if (winFocus && (expectedTabId === undefined || winFocus.tabId === expectedTabId)) {
+          const elapsed = Math.max(0, nowMs - winFocus.enteredAt);
+          if (elapsed > 0) dwellTargets.push({ nodeId: winFocus.nodeId, elapsed });
+          flushedTabId = winFocus.tabId;
+          delete draft.activeFocusByWindow[windowId];
+        }
+      } else if (expectedTabId !== undefined) {
+        for (const [winKey, winFocus] of Object.entries(draft.activeFocusByWindow)) {
+          if (winFocus.tabId !== expectedTabId) continue;
+          const elapsed = Math.max(0, nowMs - winFocus.enteredAt);
+          if (elapsed > 0) dwellTargets.push({ nodeId: winFocus.nodeId, elapsed });
+          flushedTabId = winFocus.tabId;
+          delete draft.activeFocusByWindow[Number(winKey)];
+        }
+      } else {
+        for (const [winKey, winFocus] of Object.entries(draft.activeFocusByWindow)) {
+          const elapsed = Math.max(0, nowMs - winFocus.enteredAt);
+          if (elapsed > 0) dwellTargets.push({ nodeId: winFocus.nodeId, elapsed });
+          delete draft.activeFocusByWindow[Number(winKey)];
+        }
       }
-      const elapsed = Math.max(0, nowMs - focus.enteredAt);
-      if (elapsed > 0) {
-        dwellTarget = { nodeId: focus.nodeId, elapsed };
+
+      const legacy = draft.activeFocus;
+      if (legacy) {
+        const shouldFlushLegacy =
+          windowId === undefined
+            ? expectedTabId === undefined || legacy.tabId === expectedTabId
+            : flushedTabId !== undefined && legacy.tabId === flushedTabId;
+        if (shouldFlushLegacy) {
+          if (dwellTargets.length === 0) {
+            const elapsed = Math.max(0, nowMs - legacy.enteredAt);
+            if (elapsed > 0) dwellTargets.push({ nodeId: legacy.nodeId, elapsed });
+          }
+          draft.activeFocus = undefined;
+        }
       }
-      draft.activeFocus = undefined;
     });
 
-    if (dwellTarget !== null) {
-      const { nodeId, elapsed } = dwellTarget as { nodeId: string; elapsed: number };
-      const node = await this.db.nodes.get(nodeId);
+    for (const target of dwellTargets) {
+      const node = await this.db.nodes.get(target.nodeId);
       if (node) {
-        await this.db.nodes.update(nodeId, {
-          dwellMs: node.dwellMs + elapsed,
+        await this.db.nodes.update(target.nodeId, {
+          dwellMs: node.dwellMs + target.elapsed,
           lastActiveAt: nowMs,
         });
       }
@@ -243,7 +274,12 @@ export class TrailEngine {
         if (trail.activeGroupId !== undefined) {
           draft.groupToTrail[trail.activeGroupId] = trailId;
         }
-        draft.activeFocus = { tabId, nodeId, enteredAt: nowMs };
+        const entry = { tabId, nodeId, enteredAt: nowMs };
+        draft.activeFocus = entry;
+        if (tab.windowId !== undefined) {
+          draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+          draft.activeFocusByWindow[tab.windowId] = entry;
+        }
       }
     });
 
@@ -421,7 +457,7 @@ export class TrailEngine {
     if (!targetTrailId) return;
 
     const trail = await this.db.trails.get(targetTrailId);
-    if (!trail?.activeGroupId) return;
+    if (trail?.activeGroupId === undefined || trail.activeGroupId < 0) return;
 
     try {
       const [sourceTab, targetTab] = await Promise.all([
@@ -664,16 +700,29 @@ export class TrailEngine {
 
     await this.db.trails.update(params.trailId, { updatedAt: nowMs });
 
+    let tabWindowId: number | undefined;
+    try {
+      const tab = await this.api.getTab(params.tabId);
+      tabWindowId = tab?.windowId;
+    } catch {
+      tabWindowId = undefined;
+    }
+
     await this.sessionStore.update((draft) => {
       draft.tabToNode[params.tabId] = {
         trailId: params.trailId,
         nodeId: targetNode.id,
       };
-      draft.activeFocus = {
+      const entry = {
         tabId: params.tabId,
         nodeId: targetNode.id,
         enteredAt: nowMs,
       };
+      draft.activeFocus = entry;
+      if (tabWindowId !== undefined) {
+        draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+        draft.activeFocusByWindow[tabWindowId] = entry;
+      }
     });
 
     this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: params.trailId });
@@ -712,19 +761,24 @@ export class TrailEngine {
     }
   }
 
-  async handleTabActivated(tabId: number): Promise<void> {
-    await this.flushActiveFocusDwell();
+  async handleTabActivated(tabId: number, windowId?: number): Promise<void> {
+    await this.flushActiveFocusDwell(undefined, windowId);
     const nowMs = this.now();
     let mappedNodeId: string | undefined;
 
     await this.sessionStore.update((draft) => {
       const mapping = draft.tabToNode[tabId];
       if (mapping) {
-        draft.activeFocus = {
+        const entry = {
           tabId,
           nodeId: mapping.nodeId,
           enteredAt: nowMs,
         };
+        if (windowId !== undefined) {
+          draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+          draft.activeFocusByWindow[windowId] = entry;
+        }
+        draft.activeFocus = entry;
         mappedNodeId = mapping.nodeId;
       }
     });
@@ -732,6 +786,7 @@ export class TrailEngine {
     this.broadcastToPanels({
       type: 'ACTIVE_TAB_CHANGED',
       tabId,
+      windowId,
       nodeId: mappedNodeId,
     });
   }
@@ -746,6 +801,9 @@ export class TrailEngine {
       if (mapping) {
         removedTrailId = mapping.trailId;
         delete draft.tabToNode[tabId];
+      }
+      if (draft.pendingRedirects && draft.pendingRedirects[tabId]) {
+        delete draft.pendingRedirects[tabId];
       }
       draft.pendingIntents = draft.pendingIntents.filter(
         (intent) =>
@@ -792,6 +850,68 @@ export class TrailEngine {
         this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: trail.id });
       }
     }
+  }
+
+  /**
+   * Rebinds runtime groupId mappings cleanly when Chrome recreates or updates
+   * synced/shared Tab Groups (group.shared === true) without losing trail history.
+   */
+  async handleTabGroupCreatedOrUpdated(group: {
+    id: number;
+    windowId: number;
+    title?: string;
+    shared?: boolean;
+  }): Promise<string | null> {
+    if (group.id < 0) return null;
+    const session = await this.sessionStore.read();
+    const existingTrailId = session.groupToTrail[group.id];
+    if (existingTrailId) {
+      return existingTrailId;
+    }
+
+    let matchedTrailId: string | undefined;
+    if (typeof this.api.queryTabs === 'function') {
+      try {
+        const tabs = await this.api.queryTabs({
+          groupId: group.id,
+          windowId: group.windowId,
+        });
+        for (const tab of tabs) {
+          if (tab.id !== undefined && session.tabToNode[tab.id]) {
+            matchedTrailId = session.tabToNode[tab.id]!.trailId;
+            break;
+          }
+        }
+      } catch {
+        // Ignore transient query errors.
+      }
+    }
+
+    if (!matchedTrailId && group.title?.trim()) {
+      const targetTitle = group.title.trim();
+      const candidates = await this.db.trails
+        .where('status')
+        .equals('active')
+        .toArray();
+      const match = candidates.find(
+        (t) =>
+          t.activeGroupId === undefined &&
+          Array.from(t.title).slice(0, 18).join('') === targetTitle
+      );
+      if (match) matchedTrailId = match.id;
+    }
+
+    if (!matchedTrailId) return null;
+
+    await this.db.trails.update(matchedTrailId, {
+      activeGroupId: group.id,
+      updatedAt: this.now(),
+    });
+    await this.sessionStore.update((draft) => {
+      draft.groupToTrail[group.id] = matchedTrailId!;
+    });
+    this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: matchedTrailId });
+    return matchedTrailId;
   }
 
   async saveTermNote(
