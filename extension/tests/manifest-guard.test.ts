@@ -27,6 +27,8 @@ describe('MV3 manifest & v1.3 red-line guards', () => {
 
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.minimum_chrome_version).toBe('142');
+    expect(manifest.permissions).toContain('contextMenus');
+    expect(manifest.permissions).not.toContain('offscreen');
     for (const sz of ['16', '32', '48', '128']) {
       const iconRel = manifest.icons?.[sz];
       expect(iconRel).toBeTruthy();

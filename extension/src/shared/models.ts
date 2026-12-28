@@ -408,10 +408,20 @@ export type IncomingSwMessage =
   | OptionsToSwMessage
   | DiagnosticMessage;
 
+export interface SelectionContextResponse {
+  ok: boolean;
+  contextSnippet: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  anchorScopeId?: string;
+  isMultiTopicFeed?: boolean;
+}
+
 export type SwToContentMessage =
   | { type: 'TOGGLE_HIGHLIGHTS' }
   | { type: 'SPA_NAVIGATED'; url: string }
   | { type: 'MASTERY_UPDATED' }
+  | { type: 'GET_SELECTION_CONTEXT'; selectionText?: string }
   | {
       type: 'SETTINGS_UPDATED';
       hoverPreview?: boolean;

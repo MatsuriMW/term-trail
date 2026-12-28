@@ -45,6 +45,7 @@ export default defineConfig({
       'webNavigation',
       'sidePanel',
       'search',
+      'contextMenus',
       'storage',
       'activeTab',
     ],
