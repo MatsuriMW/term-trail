@@ -1,5 +1,12 @@
 import { defineBackground } from 'wxt/utils/define-background';
-import { resolveTermFromWikiMdn } from '../ai/providers/wiki-mdn';
+import {
+  disambiguateSearchQuery,
+  resolveTermWithRouter,
+  testModelSlotConnection,
+  type RouterDeps,
+} from '../ai/router';
+import type { NanoPromptResult } from '../ai/providers/builtin-nano';
+import { readAiSettings, toPublicAiPreferences } from '../ai/settings-store';
 import {
   createChromeTabsOrchestratorApi,
   openTermSearchInGroup,
@@ -17,9 +24,16 @@ import {
 import type {
   ExplanationDepth,
   IncomingSwMessage,
+  ModelSlotConfig,
+  NanoBridgeRequest,
+  NanoBridgeResponse,
+  PublicAiPreferences,
+  StreamPortEvent,
   SwToContentMessage,
   SwToPanelMessage,
   TermLookupResult,
+  TermStreamCancelRequest,
+  TermStreamRequest,
 } from '../shared/models';
 import { isIgnoredInternalUrl } from '../shared/url-utils';
 
@@ -36,16 +50,70 @@ export interface BackgroundDeps {
     contextSnippet: string;
     url: string;
     depth?: ExplanationDepth;
+    trailContextTerms?: string[];
   }) => Promise<TermLookupResult>;
+  getPublicAiPrefs?: () => Promise<PublicAiPreferences>;
+  testSlotConnection?: (
+    slot: ModelSlotConfig
+  ) => Promise<{ ok: boolean; latencyMs: number; detail: string }>;
+  invokeWindowNano?: RouterDeps['invokeWindowNano'];
   toggleActiveTabHighlights?: () => Promise<void>;
 }
 
 function broadcastMessage(msg: SwToPanelMessage): void {
-  void chrome.runtime.sendMessage(msg).catch(() => {});
+  void chrome.runtime.sendMessage(msg).catch(() => {
+    // Side Panel may be closed; ignore missing receiver errors.
+  });
 }
 
 function relayToTab(tabId: number, msg: SwToContentMessage): void {
-  void chrome.tabs.sendMessage(tabId, msg).catch(() => {});
+  void chrome.tabs.sendMessage(tabId, msg).catch(() => {
+    // Tab may be restricted (chrome://, PDF, excluded host) without content script.
+  });
+}
+
+async function resolveTrailContextTerms(
+  db: TermTrailDb,
+  sessionStore: SessionStore,
+  params: { tabId?: number; anchorScopeId?: string; isMultiTopicFeed?: boolean }
+): Promise<string[]> {
+  const session = await sessionStore.read();
+  const mapping =
+    params.isMultiTopicFeed && params.anchorScopeId
+      ? session.scopeToTrail?.[params.anchorScopeId]
+      : params.tabId !== undefined
+        ? session.tabToNode[params.tabId]
+        : undefined;
+  if (!mapping) return [];
+
+  const [nodes, edges] = await Promise.all([
+    db.nodes.where('trailId').equals(mapping.trailId).toArray(),
+    db.edges.where('trailId').equals(mapping.trailId).toArray(),
+  ]);
+
+  const terms: Array<{ term: string; ts: number }> = [];
+  for (const node of nodes) {
+    for (const lk of node.lookups) {
+      if (lk.term) terms.push({ term: lk.term, ts: lk.timestamp });
+    }
+  }
+  for (const edge of edges) {
+    if (edge.term && (edge.trigger === 'term_search' || edge.trigger === 'term_ref')) {
+      terms.push({ term: edge.term, ts: edge.createdAt });
+    }
+  }
+
+  terms.sort((a, b) => b.ts - a.ts);
+  const seen = new Set<string>();
+  const picked: string[] = [];
+  for (const item of terms) {
+    const key = item.term.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    picked.push(item.term.trim());
+    if (picked.length >= 5) break;
+  }
+  return picked;
 }
 
 export function createBackgroundMessageListener(deps: BackgroundDeps) {
@@ -63,9 +131,44 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
       const windowId = sender.tab?.windowId;
       if (windowId !== undefined) {
         // Zero await before sidePanel.open() so Chrome preserves user gesture.
-        void deps.sidePanelOpen({ windowId }).catch(() => {});
+        void deps.sidePanelOpen({ windowId }).catch(() => {
+          // Ignore transient gesture/window errors on non-user triggers.
+        });
       }
       return false;
+    }
+
+    if (msg.type === 'AI_GET_PUBLIC_PREFS' && deps.getPublicAiPrefs) {
+      void deps
+        .getPublicAiPrefs()
+        .then((prefs) => sendResponse({ ok: true, prefs }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
+    }
+
+    if (msg.type === 'AI_TEST_CONNECTION' && deps.testSlotConnection) {
+      if (sender.tab) {
+        sendResponse({
+          ok: false,
+          error: 'AI_TEST_CONNECTION is restricted to extension pages',
+        });
+        return false;
+      }
+      void deps
+        .testSlotConnection(msg.slot)
+        .then((result) => sendResponse({ ok: true, result }))
+        .catch((err: unknown) =>
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return true;
     }
 
     if (msg.type === 'TERM_LOOKUP_REQUEST' && deps.lookupTerm) {
@@ -75,6 +178,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
           contextSnippet: msg.contextSnippet,
           url: msg.url,
           depth: msg.explanationDepth,
+          trailContextTerms: msg.trailContextTerms,
         })
         .then((result) => sendResponse({ ok: true, result }))
         .catch((err: unknown) =>
@@ -92,37 +196,66 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
         sendResponse({ ok: false, error: 'Missing sender tab context' });
         return false;
       }
-      void openTermSearchInGroup(
-        {
-          db: deps.db,
-          sessionStore: deps.sessionStore,
-          api: deps.tabsApi,
-          ensureTrailForSourceTab: (tab, url, title, fallbackTerm, options) =>
-            deps.engine!.ensureTrailForSourceTab(tab, url, title, fallbackTerm, options),
-          broadcastTrailUpdated: (trailId) =>
-            deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId }),
-        },
-        {
-          sourceTab: {
-            id: sourceTab.id,
-            windowId: sourceTab.windowId,
-            index: sourceTab.index,
-            groupId: sourceTab.groupId,
-            pinned: sourceTab.pinned,
-            url: sourceTab.url,
-            title: sourceTab.title,
-            favIconUrl: sourceTab.favIconUrl,
+
+      const runOpen = async () => {
+        const disambig =
+          msg.mode === 'search'
+            ? await disambiguateSearchQuery(
+                {
+                  term: msg.term,
+                  contextSnippet: msg.contextSnippet,
+                  sourceTitle: msg.sourceTitle,
+                },
+                { db: deps.db, invokeWindowNano: deps.invokeWindowNano }
+              )
+            : {
+                searchQuery: msg.term,
+                groupTitle: undefined,
+                disambiguated: false,
+              };
+
+        return openTermSearchInGroup(
+          {
+            db: deps.db!,
+            sessionStore: deps.sessionStore,
+            api: deps.tabsApi!,
+            ensureTrailForSourceTab: (tab, url, title, fallbackTerm, options) =>
+              deps.engine!.ensureTrailForSourceTab(
+                tab,
+                url,
+                title,
+                fallbackTerm,
+                options
+              ),
+            broadcastTrailUpdated: (trailId) =>
+              deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId }),
           },
-          sourceUrl: msg.sourceUrl,
-          sourceTitle: msg.sourceTitle,
-          term: msg.term,
-          contextSnippet: msg.contextSnippet,
-          mode: msg.mode,
-          targetUrl: msg.targetUrl,
-          anchorScopeId: msg.anchorScopeId,
-          isMultiTopicFeed: msg.isMultiTopicFeed,
-        }
-      )
+          {
+            sourceTab: {
+              id: sourceTab.id,
+              windowId: sourceTab.windowId,
+              index: sourceTab.index,
+              groupId: sourceTab.groupId,
+              pinned: sourceTab.pinned,
+              url: sourceTab.url,
+              title: sourceTab.title,
+              favIconUrl: sourceTab.favIconUrl,
+            },
+            sourceUrl: msg.sourceUrl,
+            sourceTitle: msg.sourceTitle,
+            term: msg.term,
+            searchQuery: disambig.searchQuery,
+            groupTitle: disambig.disambiguated ? disambig.groupTitle : undefined,
+            contextSnippet: msg.contextSnippet,
+            mode: msg.mode,
+            targetUrl: msg.targetUrl,
+            anchorScopeId: msg.anchorScopeId,
+            isMultiTopicFeed: msg.isMultiTopicFeed,
+          }
+        );
+      };
+
+      void runOpen()
         .then((newTab) => sendResponse({ ok: true, tabId: newTab.id }))
         .catch((err: unknown) =>
           sendResponse({
@@ -173,7 +306,9 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
 
     if (msg.type === 'LINK_CLICK_INTENT' && deps.engine) {
       const sourceTabId = sender.tab?.id;
-      if (sourceTabId === undefined) return false;
+      if (sourceTabId === undefined) {
+        return false;
+      }
       void deps.engine.recordLinkClickIntent(sourceTabId, {
         href: msg.href,
         anchorText: msg.anchorText,
@@ -184,7 +319,11 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
       return false;
     }
 
-    if (msg.type === 'PANEL_FOCUS_OR_RESTORE_NODE' && deps.db && deps.tabsApi) {
+    if (
+      msg.type === 'PANEL_FOCUS_OR_RESTORE_NODE' &&
+      deps.db &&
+      deps.tabsApi
+    ) {
       void restoreOrFocusNode(
         {
           db: deps.db,
@@ -261,9 +400,18 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     if (msg.type === 'M0_SESSION_UPSERT') {
       void deps.sessionStore
         .update((draft) => {
-          draft.tabToNode[msg.tabId] = { trailId: msg.trailId, nodeId: msg.nodeId };
-          if (msg.groupId !== undefined) draft.groupToTrail[msg.groupId] = msg.trailId;
-          draft.activeFocus = { tabId: msg.tabId, nodeId: msg.nodeId, enteredAt: Date.now() };
+          draft.tabToNode[msg.tabId] = {
+            trailId: msg.trailId,
+            nodeId: msg.nodeId,
+          };
+          if (msg.groupId !== undefined) {
+            draft.groupToTrail[msg.groupId] = msg.trailId;
+          }
+          draft.activeFocus = {
+            tabId: msg.tabId,
+            nodeId: msg.nodeId,
+            enteredAt: Date.now(),
+          };
         })
         .then((state) => {
           deps.broadcastToPanels?.({ type: 'TRAIL_UPDATED', trailId: msg.trailId });
@@ -306,39 +454,243 @@ export default defineBackground(() => {
     broadcastToPanels: broadcastMessage,
   });
 
+  // Side Panel window context hosts the warm Gemini Nano session across SW restarts.
+  let nanoBridgePort: chrome.runtime.Port | null = null;
+  const pendingNanoRequests = new Map<
+    string,
+    {
+      settle: (res: NanoPromptResult | null) => void;
+      onChunk?: (delta: string) => void;
+    }
+  >();
+
+  const invokeWindowNano = (params: {
+    systemPrompt: string;
+    userPrompt: string;
+    responseConstraint?: Record<string, unknown>;
+    onChunk?: (delta: string) => void;
+    signal?: AbortSignal;
+  }): Promise<NanoPromptResult | null> => {
+    const port = nanoBridgePort;
+    if (!port || params.signal?.aborted) {
+      return Promise.resolve(null);
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (res: NanoPromptResult | null): void => {
+        if (settled) return;
+        settled = true;
+        pendingNanoRequests.delete(requestId);
+        params.signal?.removeEventListener('abort', onAbort);
+        resolve(res);
+      };
+      const onAbort = (): void => {
+        settle(null);
+      };
+      pendingNanoRequests.set(requestId, {
+        settle,
+        onChunk: params.onChunk,
+      });
+      params.signal?.addEventListener('abort', onAbort, { once: true });
+
+      const req: NanoBridgeRequest = {
+        type: 'NANO_BRIDGE_PROMPT',
+        requestId,
+        systemPrompt: params.systemPrompt,
+        userPrompt: params.userPrompt,
+        responseConstraint: params.responseConstraint,
+      };
+      try {
+        port.postMessage(req);
+      } catch {
+        settle(null);
+      }
+    });
+  };
+
   void db.open().catch(() => {});
 
-  chrome.runtime.onMessage.addListener(
-    createBackgroundMessageListener({
-      sidePanelOpen: (options) => chrome.sidePanel.open(options),
-      sessionStore,
-      readDbCounts: () => readDbTableCounts(db),
-      broadcastToPanels: broadcastMessage,
-      db,
-      tabsApi,
-      engine,
-      lookupTerm: (params) => resolveTermFromWikiMdn(params, { db }),
-      toggleActiveTabHighlights: async () => {
-        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (activeTab?.id !== undefined) relayToTab(activeTab.id, { type: 'TOGGLE_HIGHLIGHTS' });
-      },
-    })
-  );
+  const listener = createBackgroundMessageListener({
+    sidePanelOpen: (options) => chrome.sidePanel.open(options),
+    sessionStore,
+    readDbCounts: () => readDbTableCounts(db),
+    broadcastToPanels: broadcastMessage,
+    db,
+    tabsApi,
+    engine,
+    getPublicAiPrefs: async () => toPublicAiPreferences(await readAiSettings()),
+    testSlotConnection: (slot) => testModelSlotConnection(slot),
+    invokeWindowNano,
+    lookupTerm: (params) =>
+      resolveTermWithRouter(params, {
+        db,
+        invokeWindowNano,
+      }),
+    toggleActiveTabHighlights: async () => {
+      const [activeTab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (activeTab?.id !== undefined) {
+        relayToTab(activeTab.id, { type: 'TOGGLE_HIGHLIGHTS' });
+      }
+    },
+  });
 
-  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  chrome.runtime.onMessage.addListener(listener);
+
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name === 'nano-window-bridge') {
+      nanoBridgePort = port;
+      port.onMessage.addListener((rawMsg: unknown) => {
+        const msg = rawMsg as NanoBridgeResponse | undefined;
+        if (!msg || typeof msg !== 'object') return;
+        const pending = pendingNanoRequests.get(msg.requestId);
+        if (!pending) return;
+        if (msg.type === 'chunk') {
+          pending.onChunk?.(msg.delta);
+        } else if (msg.type === 'done') {
+          pending.settle(msg.fullText ? { fullText: msg.fullText } : null);
+        } else if (msg.type === 'error') {
+          pending.settle(null);
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        if (nanoBridgePort === port) {
+          nanoBridgePort = null;
+        }
+        for (const pending of Array.from(pendingNanoRequests.values())) {
+          pending.settle(null);
+        }
+      });
+      return;
+    }
+
+    if (port.name === 'term-stream') {
+      const activeControllers = new Map<string, AbortController>();
+      let disconnected = false;
+
+      const safePost = (event: StreamPortEvent): void => {
+        if (disconnected) return;
+        try {
+          port.postMessage(event);
+        } catch {
+          disconnected = true;
+        }
+      };
+
+      port.onDisconnect.addListener(() => {
+        disconnected = true;
+        for (const controller of activeControllers.values()) {
+          controller.abort();
+        }
+        activeControllers.clear();
+      });
+
+      port.onMessage.addListener((rawMsg: unknown) => {
+        const msg = rawMsg as TermStreamRequest | TermStreamCancelRequest | undefined;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'TERM_STREAM_CANCEL') {
+          const controller = activeControllers.get(msg.requestId);
+          if (controller) {
+            activeControllers.delete(msg.requestId);
+            controller.abort();
+          }
+          return;
+        }
+        if (msg.type !== 'TERM_STREAM_REQUEST') return;
+        const req = msg;
+
+        const controller = new AbortController();
+        activeControllers.set(req.requestId, controller);
+
+        void (async () => {
+          try {
+            const trailContextTerms = await resolveTrailContextTerms(
+              db,
+              sessionStore,
+              {
+                tabId: port.sender?.tab?.id,
+                anchorScopeId: req.anchorScopeId,
+                isMultiTopicFeed: req.isMultiTopicFeed,
+              }
+            );
+            const result = await resolveTermWithRouter(
+              {
+                term: req.term,
+                contextSnippet: req.contextSnippet,
+                trailContextTerms,
+                explanationDepth: req.explanationDepth,
+                url: req.url,
+                signal: controller.signal,
+                onChunk: (delta) =>
+                  safePost({ type: 'chunk', requestId: req.requestId, delta }),
+              },
+              { db, invokeWindowNano }
+            );
+            safePost({
+              type: 'done',
+              requestId: req.requestId,
+              fullText: result.explanation,
+              engine: result.engine,
+              sources: result.sources,
+              cached: result.cached,
+              promptPreview: result.promptPreview,
+              fallbackReason: result.fallbackReason,
+            });
+          } catch (err) {
+            if (!controller.signal.aborted) {
+              safePost({
+                type: 'error',
+                requestId: req.requestId,
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
+          } finally {
+            activeControllers.delete(req.requestId);
+          }
+        })();
+      });
+    }
+  });
+
+  void chrome.sidePanel
+    .setPanelBehavior({ openPanelOnActionClick: true })
+    .catch(() => {});
+
+  const sidePanelLifecycle = chrome.sidePanel as typeof chrome.sidePanel & {
+    onOpened?: { addListener: (cb: () => void) => void };
+    onClosed?: { addListener: (cb: () => void) => void };
+  };
+  if (typeof sidePanelLifecycle.onOpened?.addListener === 'function') {
+    sidePanelLifecycle.onOpened.addListener(() => {
+      broadcastMessage({ type: 'SIDE_PANEL_VISIBILITY', open: true });
+    });
+  }
+  if (typeof sidePanelLifecycle.onClosed?.addListener === 'function') {
+    sidePanelLifecycle.onClosed.addListener(() => {
+      broadcastMessage({ type: 'SIDE_PANEL_VISIBILITY', open: false });
+    });
+  }
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command === 'toggle-side-panel' && tab?.windowId !== undefined) {
       void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
       return;
     }
+
     if (command === 'toggle-term-highlights' && tab?.id !== undefined) {
       relayToTab(tab.id, { type: 'TOGGLE_HIGHLIGHTS' });
     }
   });
 
   chrome.webNavigation.onBeforeNavigate.addListener((details) => {
-    void engine.handleBeforeNavigate(details);
+    void engine.handleBeforeNavigate({
+      tabId: details.tabId,
+      url: details.url,
+      frameId: details.frameId,
+    });
   });
 
   chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
@@ -350,7 +702,9 @@ export default defineBackground(() => {
   });
 
   chrome.webNavigation.onCommitted.addListener((details) => {
-    if (details.frameId !== 0 || isIgnoredInternalUrl(details.url)) return;
+    if (details.frameId !== 0 || isIgnoredInternalUrl(details.url)) {
+      return;
+    }
     void engine.handleNavigationCommitted({
       tabId: details.tabId,
       url: details.url,
@@ -360,12 +714,31 @@ export default defineBackground(() => {
   });
 
   chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
-    if (details.frameId !== 0 || isIgnoredInternalUrl(details.url)) return;
+    if (details.frameId !== 0 || isIgnoredInternalUrl(details.url)) {
+      return;
+    }
     relayToTab(details.tabId, { type: 'SPA_NAVIGATED', url: details.url });
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    void engine.handleTabUpdated(tabId, changeInfo, tab);
+    void engine.handleTabUpdated(
+      tabId,
+      {
+        title: changeInfo.title,
+        favIconUrl: changeInfo.favIconUrl,
+        groupId: changeInfo.groupId,
+      },
+      {
+        id: tab.id,
+        windowId: tab.windowId,
+        index: tab.index,
+        groupId: tab.groupId,
+        pinned: tab.pinned,
+        url: tab.url,
+        title: tab.title,
+        favIconUrl: tab.favIconUrl,
+      }
+    );
   });
 
   chrome.tabs.onActivated.addListener(({ tabId }) => {

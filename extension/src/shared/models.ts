@@ -264,6 +264,11 @@ export interface TermStreamRequest {
   isMultiTopicFeed?: boolean;
 }
 
+export interface TermStreamCancelRequest {
+  type: 'TERM_STREAM_CANCEL';
+  requestId: string;
+}
+
 export interface NanoBridgeRequest {
   type: 'NANO_BRIDGE_PROMPT';
   requestId: string;
