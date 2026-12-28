@@ -173,6 +173,11 @@ async function runByokSlot(
   });
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
 export async function resolveTermWithRouter(
   params: {
     term: string;
@@ -255,9 +260,13 @@ export async function resolveTermWithRouter(
           onChunk: emitChunk,
           signal: params.signal,
         });
-      } catch {
+      } catch (err) {
+        if (params.signal?.aborted) {
+          throw err;
+        }
         nanoResult = null;
       }
+      throwIfAborted(params.signal);
     }
     if (!nanoResult && !streamedAny) {
       nanoResult = await tryDirectNanoPrompt({
@@ -266,6 +275,7 @@ export async function resolveTermWithRouter(
         onChunk: emitChunk,
         signal: params.signal,
       });
+      throwIfAborted(params.signal);
     }
 
     if (nanoResult?.fullText) {
@@ -353,6 +363,7 @@ export async function resolveTermWithRouter(
   }
 
   // 4. Fallback to zero-key Wikipedia / MDN summary API.
+  throwIfAborted(params.signal);
   const wikiResult = await resolveTermFromWikiMdn(
     {
       term,
@@ -761,6 +772,7 @@ export async function generateTrailConvergenceReport(
           signal: params.signal,
         })
         .catch(() => null);
+      throwIfAborted(params.signal);
       if (nanoRes?.fullText) {
         return {
           fullText: nanoRes.fullText,
@@ -778,6 +790,7 @@ export async function generateTrailConvergenceReport(
           signal: params.signal,
         })
         .catch(() => null);
+      throwIfAborted(params.signal);
       if (summarized) {
         const composed = buildOfflineConvergenceReport(
           params.trail,
@@ -795,6 +808,7 @@ export async function generateTrailConvergenceReport(
     }
   }
 
+  throwIfAborted(params.signal);
   const offline = buildOfflineConvergenceReport(
     params.trail,
     params.nodes,
@@ -922,6 +936,7 @@ export async function askTrailWithRouter(
         signal: params.signal,
       })
       .catch(() => null);
+    throwIfAborted(params.signal);
     if (nanoRes?.fullText) {
       return {
         fullText: nanoRes.fullText,
@@ -931,6 +946,7 @@ export async function askTrailWithRouter(
     }
   }
 
+  throwIfAborted(params.signal);
   const offline = buildOfflineTrailAnswer(params.nodes, params.question);
   if (!streamedAny) {
     emit(offline);

@@ -89,4 +89,85 @@ describe('Background message contract', () => {
     expect(readResponse.ok).toBe(true);
     expect(readResponse.state.groupToTrail[9]).toBe('trail-1');
   });
+
+  it('restricts AI_TEST_CONNECTION to extension pages without sender.tab', async () => {
+    const testSlotConnection = vi.fn().mockResolvedValue({
+      ok: true,
+      latencyMs: 12,
+      detail: 'ok',
+    });
+    const listener = createBackgroundMessageListener({
+      sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+      sessionStore: createMemoryStore(),
+      readDbCounts: vi.fn(),
+      testSlotConnection,
+    });
+
+    const tabResp = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      const keepOpen = listener(
+        {
+          type: 'AI_TEST_CONNECTION',
+          slot: { provider: 'wiki_mdn', model: 'wiki-mdn' },
+        },
+        { tab: { id: 7, windowId: 1 } } as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as never)
+      );
+      expect(keepOpen).toBe(false);
+    });
+    expect(tabResp.ok).toBe(false);
+    expect(testSlotConnection).not.toHaveBeenCalled();
+
+    const extResp = await new Promise<{ ok: boolean; result?: { ok: boolean } }>(
+      (resolve) => {
+        const keepOpen = listener(
+          {
+            type: 'AI_TEST_CONNECTION',
+            slot: { provider: 'wiki_mdn', model: 'wiki-mdn' },
+          },
+          {} as chrome.runtime.MessageSender,
+          (resp) => resolve(resp as never)
+        );
+        expect(keepOpen).toBe(true);
+      }
+    );
+    expect(extResp.ok).toBe(true);
+    expect(extResp.result?.ok).toBe(true);
+    expect(testSlotConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('restricts PDF_FETCH_BYTES and PANEL_STORE_PAGE_SUMMARY to extension pages without sender.tab', async () => {
+    const updateNodePageSummary = vi.fn().mockResolvedValue(true);
+    const listener = createBackgroundMessageListener({
+      sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+      sessionStore: createMemoryStore(),
+      readDbCounts: vi.fn(),
+      engine: { updateNodePageSummary } as never,
+    });
+
+    const pdfResp = await new Promise<{ ok: boolean }>((resolve) => {
+      const keepOpen = listener(
+        { type: 'PDF_FETCH_BYTES', url: 'https://example.com/a.pdf' },
+        { tab: { id: 3, windowId: 1 } } as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as never)
+      );
+      expect(keepOpen).toBe(false);
+    });
+    expect(pdfResp.ok).toBe(false);
+
+    const summaryResp = await new Promise<{ ok: boolean }>((resolve) => {
+      const keepOpen = listener(
+        {
+          type: 'PANEL_STORE_PAGE_SUMMARY',
+          nodeId: 'n1',
+          url: 'https://example.com/a.pdf',
+          summary: 'test',
+        },
+        { tab: { id: 3, windowId: 1 } } as chrome.runtime.MessageSender,
+        (resp) => resolve(resp as never)
+      );
+      expect(keepOpen).toBe(false);
+    });
+    expect(summaryResp.ok).toBe(false);
+    expect(updateNodePageSummary).not.toHaveBeenCalled();
+  });
 });
