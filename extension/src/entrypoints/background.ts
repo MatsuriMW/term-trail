@@ -3,6 +3,7 @@ import {
   disambiguateSearchQuery,
   resolveTermWithRouter,
   testModelSlotConnection,
+  type RouterDeps,
 } from '../ai/router';
 import type { NanoPromptResult } from '../ai/providers/builtin-nano';
 import { readAiSettings, toPublicAiPreferences } from '../ai/settings-store';
@@ -31,6 +32,7 @@ import type {
   SwToContentMessage,
   SwToPanelMessage,
   TermLookupResult,
+  TermStreamCancelRequest,
   TermStreamRequest,
 } from '../shared/models';
 import { isIgnoredInternalUrl } from '../shared/url-utils';
@@ -54,6 +56,7 @@ export interface BackgroundDeps {
   testSlotConnection?: (
     slot: ModelSlotConfig
   ) => Promise<{ ok: boolean; latencyMs: number; detail: string }>;
+  invokeWindowNano?: RouterDeps['invokeWindowNano'];
   toggleActiveTabHighlights?: () => Promise<void>;
 }
 
@@ -149,6 +152,13 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'AI_TEST_CONNECTION' && deps.testSlotConnection) {
+      if (sender.tab) {
+        sendResponse({
+          ok: false,
+          error: 'AI_TEST_CONNECTION is restricted to extension pages',
+        });
+        return false;
+      }
       void deps
         .testSlotConnection(msg.slot)
         .then((result) => sendResponse({ ok: true, result }))
@@ -196,7 +206,7 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
                   contextSnippet: msg.contextSnippet,
                   sourceTitle: msg.sourceTitle,
                 },
-                { db: deps.db }
+                { db: deps.db, invokeWindowNano: deps.invokeWindowNano }
               )
             : {
                 searchQuery: msg.term,
@@ -449,7 +459,7 @@ export default defineBackground(() => {
   const pendingNanoRequests = new Map<
     string,
     {
-      resolve: (res: NanoPromptResult | null) => void;
+      settle: (res: NanoPromptResult | null) => void;
       onChunk?: (delta: string) => void;
     }
   >();
@@ -462,20 +472,26 @@ export default defineBackground(() => {
     signal?: AbortSignal;
   }): Promise<NanoPromptResult | null> => {
     const port = nanoBridgePort;
-    if (!port) {
+    if (!port || params.signal?.aborted) {
       return Promise.resolve(null);
     }
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
+      let settled = false;
+      const settle = (res: NanoPromptResult | null): void => {
+        if (settled) return;
+        settled = true;
+        pendingNanoRequests.delete(requestId);
+        params.signal?.removeEventListener('abort', onAbort);
+        resolve(res);
+      };
+      const onAbort = (): void => {
+        settle(null);
+      };
       pendingNanoRequests.set(requestId, {
-        resolve,
+        settle,
         onChunk: params.onChunk,
       });
-
-      const onAbort = (): void => {
-        pendingNanoRequests.delete(requestId);
-        resolve(null);
-      };
       params.signal?.addEventListener('abort', onAbort, { once: true });
 
       const req: NanoBridgeRequest = {
@@ -488,8 +504,7 @@ export default defineBackground(() => {
       try {
         port.postMessage(req);
       } catch {
-        pendingNanoRequests.delete(requestId);
-        resolve(null);
+        settle(null);
       }
     });
   };
@@ -506,6 +521,7 @@ export default defineBackground(() => {
     engine,
     getPublicAiPrefs: async () => toPublicAiPreferences(await readAiSettings()),
     testSlotConnection: (slot) => testModelSlotConnection(slot),
+    invokeWindowNano,
     lookupTerm: (params) =>
       resolveTermWithRouter(params, {
         db,
@@ -535,20 +551,17 @@ export default defineBackground(() => {
         if (msg.type === 'chunk') {
           pending.onChunk?.(msg.delta);
         } else if (msg.type === 'done') {
-          pendingNanoRequests.delete(msg.requestId);
-          pending.resolve(msg.fullText ? { fullText: msg.fullText } : null);
+          pending.settle(msg.fullText ? { fullText: msg.fullText } : null);
         } else if (msg.type === 'error') {
-          pendingNanoRequests.delete(msg.requestId);
-          pending.resolve(null);
+          pending.settle(null);
         }
       });
       port.onDisconnect.addListener(() => {
         if (nanoBridgePort === port) {
           nanoBridgePort = null;
         }
-        for (const [id, pending] of pendingNanoRequests.entries()) {
-          pendingNanoRequests.delete(id);
-          pending.resolve(null);
+        for (const pending of Array.from(pendingNanoRequests.values())) {
+          pending.settle(null);
         }
       });
       return;
@@ -576,8 +589,18 @@ export default defineBackground(() => {
       });
 
       port.onMessage.addListener((rawMsg: unknown) => {
-        const req = rawMsg as TermStreamRequest | undefined;
-        if (!req || req.type !== 'TERM_STREAM_REQUEST') return;
+        const msg = rawMsg as TermStreamRequest | TermStreamCancelRequest | undefined;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'TERM_STREAM_CANCEL') {
+          const controller = activeControllers.get(msg.requestId);
+          if (controller) {
+            activeControllers.delete(msg.requestId);
+            controller.abort();
+          }
+          return;
+        }
+        if (msg.type !== 'TERM_STREAM_REQUEST') return;
+        const req = msg;
 
         const controller = new AbortController();
         activeControllers.set(req.requestId, controller);

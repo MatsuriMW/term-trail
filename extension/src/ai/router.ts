@@ -162,6 +162,11 @@ async function runByokSlot(
   });
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
 export async function resolveTermWithRouter(
   params: {
     term: string;
@@ -244,9 +249,13 @@ export async function resolveTermWithRouter(
           onChunk: emitChunk,
           signal: params.signal,
         });
-      } catch {
+      } catch (err) {
+        if (params.signal?.aborted) {
+          throw err;
+        }
         nanoResult = null;
       }
+      throwIfAborted(params.signal);
     }
     if (!nanoResult && !streamedAny) {
       nanoResult = await tryDirectNanoPrompt({
@@ -255,6 +264,7 @@ export async function resolveTermWithRouter(
         onChunk: emitChunk,
         signal: params.signal,
       });
+      throwIfAborted(params.signal);
     }
 
     if (nanoResult?.fullText) {
@@ -342,6 +352,7 @@ export async function resolveTermWithRouter(
   }
 
   // 4. Fallback to zero-key Wikipedia / MDN summary API.
+  throwIfAborted(params.signal);
   const wikiResult = await resolveTermFromWikiMdn(
     {
       term,

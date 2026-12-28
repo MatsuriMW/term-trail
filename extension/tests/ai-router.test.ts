@@ -171,4 +171,35 @@ describe('AI dual-slot router', () => {
     expect(bad.disambiguated).toBe(false);
     expect(bad.searchQuery).toBe('RAG');
   });
+
+  it('aborts without falling back to Wiki/MDN or writing cache/usage when invokeWindowNano returns null after abort', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>();
+    const invokeWindowNano = vi.fn(async () => {
+      controller.abort();
+      return null;
+    });
+
+    await expect(
+      resolveTermWithRouter(
+        {
+          term: 'SpeculativeDecoding',
+          contextSnippet: 'Speculative decoding speeds up LLM inference.',
+          url: 'https://example.com/blog',
+          signal: controller.signal,
+        },
+        {
+          db,
+          settings: makeSettings(),
+          invokeWindowNano,
+          fetchImpl: fetchMock,
+          now: () => Date.UTC(2026, 11, 28),
+        }
+      )
+    ).rejects.toThrow(/Abort/i);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await db.termCache.count()).toBe(0);
+    expect(await db.usageStats.count()).toBe(0);
+  });
 });

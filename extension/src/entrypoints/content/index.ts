@@ -16,6 +16,7 @@ import type {
   StreamPortEvent,
   SwToContentMessage,
   TermEngine,
+  TermStreamCancelRequest,
   TermStreamRequest,
 } from '../../shared/models';
 import {
@@ -409,6 +410,18 @@ export default defineContentScript({
 
       const depth = overrideDepth ?? defaultDepth;
       const anchor = resolveAnchorForRange(range);
+      const previousRequestId = activeCardState?.requestId;
+      if (previousRequestId && streamPort) {
+        try {
+          const cancelMsg: TermStreamCancelRequest = {
+            type: 'TERM_STREAM_CANCEL',
+            requestId: previousRequestId,
+          };
+          streamPort.postMessage(cancelMsg);
+        } catch {
+          // Port may have already disconnected; next ensureStreamPort reconnects.
+        }
+      }
       const requestId = `req-${++cardRequestSeq}`;
       activeCardState = {
         term,
