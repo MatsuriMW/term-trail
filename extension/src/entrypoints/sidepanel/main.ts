@@ -1,6 +1,12 @@
+import {
+  BuiltInNanoSessionManager,
+  checkNanoAvailability,
+} from '../../ai/providers/builtin-nano';
 import { getDb } from '../../shared/db';
 import { exportTrailToMarkdown } from '../../shared/export-markdown';
 import type {
+  NanoBridgeRequest,
+  NanoBridgeResponse,
   SwToPanelMessage,
   ThoughtTrail,
   TrailEdge,
@@ -19,6 +25,10 @@ const renameFormEl = document.getElementById('rename-form') as HTMLFormElement;
 const renameInputEl = document.getElementById('rename-input') as HTMLInputElement;
 const renameCancelBtnEl = document.getElementById('rename-cancel-btn') as HTMLButtonElement;
 const toggleHlBtnEl = document.getElementById('toggle-hl-btn') as HTMLButtonElement;
+const optionsBtnEl = document.getElementById('options-btn') as HTMLButtonElement;
+const nanoBannerEl = document.getElementById('nano-banner') as HTMLDivElement;
+const nanoBannerTextEl = document.getElementById('nano-banner-text') as HTMLSpanElement;
+const nanoDownloadBtnEl = document.getElementById('nano-download-btn') as HTMLButtonElement;
 const emptyStateEl = document.getElementById('empty-state') as HTMLDivElement;
 const outlineViewEl = document.getElementById('outline-view') as HTMLDivElement;
 const exportBtnEl = document.getElementById('export-btn') as HTMLButtonElement;
@@ -338,6 +348,101 @@ toggleHlBtnEl.addEventListener('click', async () => {
   showToast('已切换当前页高亮');
 });
 
+optionsBtnEl.addEventListener('click', () => {
+  void chrome.runtime.openOptionsPage();
+});
+
+const nanoManager = new BuiltInNanoSessionManager();
+let nanoBridgePort: chrome.runtime.Port | null = null;
+
+function connectNanoBridge(): void {
+  try {
+    const port = chrome.runtime.connect({ name: 'nano-window-bridge' });
+    nanoBridgePort = port;
+    port.onMessage.addListener((rawMsg: unknown) => {
+      const req = rawMsg as NanoBridgeRequest | undefined;
+      if (!req || req.type !== 'NANO_BRIDGE_PROMPT') return;
+
+      const send = (payload: NanoBridgeResponse): void => {
+        try {
+          port.postMessage(payload);
+        } catch {
+          // Port closed; ignore.
+        }
+      };
+
+      void nanoManager
+        .promptStream({
+          systemPrompt: req.systemPrompt,
+          userPrompt: req.userPrompt,
+          responseConstraint: req.responseConstraint,
+          onChunk: (delta) =>
+            send({ type: 'chunk', requestId: req.requestId, delta }),
+        })
+        .then((res) =>
+          send({ type: 'done', requestId: req.requestId, fullText: res.fullText })
+        )
+        .catch((err: unknown) =>
+          send({
+            type: 'error',
+            requestId: req.requestId,
+            message: err instanceof Error ? err.message : String(err),
+          })
+        );
+    });
+    port.onDisconnect.addListener(() => {
+      if (nanoBridgePort === port) {
+        nanoBridgePort = null;
+      }
+    });
+  } catch {
+    nanoBridgePort = null;
+  }
+}
+
+async function refreshNanoBanner(): Promise<void> {
+  const state = await checkNanoAvailability(2000);
+  if (state === 'downloadable') {
+    nanoBannerTextEl.textContent = '端侧 Gemini Nano 可下载';
+    nanoDownloadBtnEl.hidden = false;
+    nanoDownloadBtnEl.disabled = false;
+    nanoDownloadBtnEl.textContent = '下载模型';
+    nanoBannerEl.hidden = false;
+  } else if (state === 'downloading') {
+    nanoBannerTextEl.textContent = 'Gemini Nano 正在下载…';
+    nanoDownloadBtnEl.hidden = true;
+    nanoBannerEl.hidden = false;
+  } else {
+    nanoBannerEl.hidden = true;
+  }
+}
+
+nanoDownloadBtnEl.addEventListener('click', async () => {
+  nanoDownloadBtnEl.disabled = true;
+  nanoDownloadBtnEl.textContent = '准备中…';
+  try {
+    const ok = await nanoManager.downloadWithGesture((percent) => {
+      nanoBannerTextEl.textContent = `Gemini Nano 下载 ${percent}%`;
+    });
+    if (ok) {
+      nanoBannerEl.hidden = true;
+      showToast('Gemini Nano 已就绪');
+    } else {
+      nanoDownloadBtnEl.disabled = false;
+      nanoDownloadBtnEl.textContent = '下载模型';
+      showToast('当前环境不支持端侧下载');
+    }
+  } catch {
+    nanoDownloadBtnEl.disabled = false;
+    nanoDownloadBtnEl.textContent = '重试下载';
+    nanoBannerTextEl.textContent = '下载失败，请检查磁盘与网络';
+  }
+});
+
+window.addEventListener('unload', () => {
+  nanoManager.dispose();
+});
+
 exportBtnEl.addEventListener('click', () => {
   const trail = getSelectedTrail();
   if (!trail) return;
@@ -404,7 +509,8 @@ async function init(): Promise<void> {
   } catch {
     hoverCheckboxEl.checked = false;
   }
-  await refreshAll();
+  connectNanoBridge();
+  await Promise.all([refreshAll(), refreshNanoBanner()]);
 }
 
 void init();

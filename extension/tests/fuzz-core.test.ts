@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseSseStream } from '../src/ai/sse-parser';
 import {
   buildTermCacheKey,
   createSessionStore,
@@ -166,6 +167,33 @@ describe('Deterministic core fuzz invariants', () => {
       );
       expect(md).toContain('```mermaid\nflowchart TD');
       expect(md).not.toContain(`["Node "${suffix}""]`);
+    }
+  });
+
+  it('parseSseStream reassembles random multi-byte UTF-8 chunk boundaries identically', async () => {
+    const { seed, iters } = readSeedConfig();
+    const rng = createRng(seed + 6);
+    const encoder = new TextEncoder();
+    const payload = 'data: {"t":"端侧推理"}\r\n\r\ndata: {"t":"分页缓存与流式输出"}\n\ndata: [DONE]\n\n';
+    const bytes = encoder.encode(payload);
+
+    for (let i = 0; i < Math.min(iters, 60); i++) {
+      const chunks: Uint8Array[] = [];
+      let offset = 0;
+      while (offset < bytes.length) {
+        const size = 1 + Math.floor(rng() * 11);
+        chunks.push(bytes.slice(offset, offset + size));
+        offset += size;
+      }
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const c of chunks) controller.enqueue(c);
+          controller.close();
+        },
+      });
+      const events: string[] = [];
+      await parseSseStream(stream, (ev) => events.push(ev.data));
+      expect(events).toEqual(['{"t":"端侧推理"}', '{"t":"分页缓存与流式输出"}']);
     }
   });
 });

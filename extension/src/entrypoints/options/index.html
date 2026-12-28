@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="manifest.open_in_tab" content="true" />
+    <title>Term Trail — 模型与隐私设置</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-head">
+        <div class="brand-row">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <h1 class="page-title">Term Trail 设置</h1>
+        </div>
+        <p class="page-sub">
+          API Key 仅保存在本机 <code>chrome.storage.local</code>，绝不下发网页脚本；外部网关按单域动态授权。
+        </p>
+      </header>
+
+      <section class="card" aria-labelledby="fast-heading">
+        <div class="card-head">
+          <h2 id="fast-heading" class="card-title">Fast 槽位（页内查词 · 消歧 · 组命名）</h2>
+          <span class="slot-badge">实时低延迟</span>
+        </div>
+        <div class="form-grid" id="fast-slot-form">
+          <label class="field">
+            <span class="field-label">Provider</span>
+            <select id="fast-provider" class="input">
+              <option value="builtin_nano">端侧 Gemini Nano（默认免费）</option>
+              <option value="wiki_mdn">Wikipedia / MDN 公开摘要</option>
+              <option value="openai_compatible">OpenAI 兼容网关（OpenRouter / DeepSeek 等）</option>
+              <option value="anthropic">Anthropic 官方 API</option>
+              <option value="gemini">Gemini API</option>
+              <option value="ollama">本地 Ollama（免 Key）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">模型名称</span>
+            <input id="fast-model" type="text" class="input" placeholder="如 gpt-4o-mini" />
+          </label>
+          <label class="field field-full" id="fast-baseurl-wrap">
+            <span class="field-label">Base URL</span>
+            <input id="fast-baseurl" type="url" class="input input-mono" placeholder="https://api.openai.com/v1" />
+          </label>
+          <label class="field field-full" id="fast-apikey-wrap">
+            <span class="field-label">API Key（仅存本机扩展存储）</span>
+            <input id="fast-apikey" type="password" class="input input-mono" autocomplete="off" placeholder="sk-..." />
+          </label>
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="fast-save-btn">保存并授权单域</button>
+          <button type="button" class="btn" id="fast-test-btn">测试连接</button>
+          <span class="status-msg" id="fast-status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="deep-heading">
+        <div class="card-head">
+          <h2 id="deep-heading" class="card-title">Deep 槽位（思维链综述 · Ask the Trail）</h2>
+          <span class="slot-badge">M4 深度能力</span>
+        </div>
+        <div class="form-grid" id="deep-slot-form">
+          <label class="field">
+            <span class="field-label">Provider</span>
+            <select id="deep-provider" class="input">
+              <option value="builtin_nano">端侧 Gemini Nano（默认免费）</option>
+              <option value="wiki_mdn">Wikipedia / MDN 公开摘要</option>
+              <option value="openai_compatible">OpenAI 兼容网关（OpenRouter / DeepSeek 等）</option>
+              <option value="anthropic">Anthropic 官方 API</option>
+              <option value="gemini">Gemini API</option>
+              <option value="ollama">本地 Ollama（免 Key）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">模型名称</span>
+            <input id="deep-model" type="text" class="input" placeholder="如 claude-sonnet-4-5" />
+          </label>
+          <label class="field field-full" id="deep-baseurl-wrap">
+            <span class="field-label">Base URL</span>
+            <input id="deep-baseurl" type="url" class="input input-mono" placeholder="https://api.openai.com/v1" />
+          </label>
+          <label class="field field-full" id="deep-apikey-wrap">
+            <span class="field-label">API Key（仅存本机扩展存储）</span>
+            <input id="deep-apikey" type="password" class="input input-mono" autocomplete="off" placeholder="sk-..." />
+          </label>
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="deep-save-btn">保存并授权单域</button>
+          <button type="button" class="btn" id="deep-test-btn">测试连接</button>
+          <span class="status-msg" id="deep-status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="nano-heading">
+        <div class="card-head">
+          <h2 id="nano-heading" class="card-title">端侧 Gemini Nano 模型</h2>
+          <span class="mono-pill" id="nano-state-pill">探测中…</span>
+        </div>
+        <p class="card-desc">
+          满足桌面硬件条件（≥22 GB 可用磁盘与 ≥4 GB 显存）时可零费用、零外发地运行术语解释；首次下载须在可见页面点击触发。
+        </p>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="nano-download-btn" hidden>
+            点击下载 Gemini Nano
+          </button>
+          <button type="button" class="btn" id="nano-recheck-btn">重新探测</button>
+          <span class="status-msg" id="nano-status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="prefs-heading">
+        <h2 id="prefs-heading" class="card-title">解释偏好与上下文透明</h2>
+        <div class="pref-row">
+          <div>
+            <strong class="pref-title">默认解释档位</strong>
+            <p class="pref-desc">悬浮卡内仍可随时在「通俗 / 专业」间即时切换。</p>
+          </div>
+          <select id="default-depth" class="input input-compact">
+            <option value="plain">通俗</option>
+            <option value="technical">专业</option>
+          </select>
+        </div>
+        <div class="pref-row">
+          <div>
+            <strong class="pref-title">显示发给模型的最小上下文预览</strong>
+            <p class="pref-desc">开启后可在悬浮卡中展开核对实际发送的术语与 ≤200 字语境。</p>
+          </div>
+          <input id="show-prompt-preview" type="checkbox" class="checkbox" />
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="prefs-save-btn">保存偏好</button>
+          <span class="status-msg" id="prefs-status" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="usage-heading">
+        <div class="card-head">
+          <h2 id="usage-heading" class="card-title">已授权单域与本月用量</h2>
+          <span class="mono-pill" id="usage-month">—</span>
+        </div>
+        <dl class="stats-grid" id="usage-stats"></dl>
+        <div class="origins-wrap">
+          <h3 class="sub-title">已授权的可选网关域名</h3>
+          <ul class="origins-list" id="origins-list"></ul>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

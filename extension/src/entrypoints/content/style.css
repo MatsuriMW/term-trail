@@ -92,10 +92,70 @@
   line-height: 20px;
   color: #18222f;
   text-wrap: pretty;
+  word-break: break-word;
 }
 
 .tt-desc.is-loading {
   color: #59636e;
+}
+
+.tt-depth-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 6px;
+  background: #f2f0ea;
+}
+
+.tt-depth-btn {
+  appearance: none;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #4a5562;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.tt-depth-btn.is-active {
+  background: #ffffff;
+  color: #1b4163;
+  font-weight: 600;
+}
+
+.tt-prompt-preview {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #f2f0ea;
+  font-size: 11px;
+  line-height: 16px;
+  color: #4a5562;
+}
+
+.tt-prompt-preview[hidden] {
+  display: none;
+}
+
+.tt-prompt-preview summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #4a5562;
+  user-select: none;
+}
+
+.tt-prompt-preview pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 15px;
+  color: #18222f;
 }
 
 .tt-context {
@@ -156,6 +216,11 @@
   white-space: nowrap;
 }
 
+.tt-source-chip:hover {
+  background: #e5eef6;
+  border-color: rgba(36, 82, 122, 0.35);
+}
+
 .tt-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -177,11 +242,21 @@
   white-space: nowrap;
 }
 
+.tt-btn:hover {
+  background: #f2f0ea;
+  border-color: #24527a;
+}
+
 .tt-btn-primary {
   background: #24527a;
   border-color: #24527a;
   color: #faf9f6;
   font-weight: 600;
+}
+
+.tt-btn-primary:hover {
+  background: #1b4163;
+  border-color: #1b4163;
 }
 
 .tt-note-btn {
@@ -197,4 +272,17 @@
   padding: 5px 8px;
   border-radius: 5px;
   cursor: pointer;
+}
+
+.tt-note-btn:hover {
+  background: #e5eef6;
+}
+
+.tt-note-btn:disabled {
+  color: #59636e;
+  cursor: default;
+}
+
+.tt-note-btn:disabled:hover {
+  background: transparent;
 }
