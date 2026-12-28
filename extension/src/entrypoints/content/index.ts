@@ -179,6 +179,13 @@ export default defineContentScript({
     let depthPlainBtnEl: HTMLButtonElement | null = null;
     let depthTechBtnEl: HTMLButtonElement | null = null;
 
+    const rescanWithCurrentMastery = (): void => {
+      if (!adapter || !highlightEnabled) return;
+      scannedLengthByBlock = new WeakMap<Element, number>();
+      syncAdapterHighlights();
+      refreshHighlightRegistry();
+    };
+
     const loadMasterySnapshot = async (): Promise<void> => {
       try {
         const resp = (await chrome.runtime.sendMessage({
@@ -190,6 +197,7 @@ export default defineContentScript({
             resp.snapshot.blindSpots.map((e) => e.normalizedTerm.toLowerCase())
           );
           lookupCountsByTerm = { ...resp.snapshot.countsByNormalized };
+          rescanWithCurrentMastery();
         }
       } catch {
         // Keep empty sets if SW is waking up.
@@ -1153,11 +1161,7 @@ export default defineContentScript({
           refreshHighlightRegistry();
         }
       } else if (msg.type === 'MASTERY_UPDATED') {
-        void loadMasterySnapshot().then(() => {
-          scannedLengthByBlock = new WeakMap<Element, number>();
-          syncAdapterHighlights();
-          refreshHighlightRegistry();
-        });
+        void loadMasterySnapshot();
       } else if (msg.type === 'SPA_NAVIGATED') {
         handleSpaNavigation(msg.url);
       } else if (msg.type === 'SETTINGS_UPDATED') {

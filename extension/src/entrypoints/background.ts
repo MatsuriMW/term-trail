@@ -526,6 +526,14 @@ export function createBackgroundMessageListener(deps: BackgroundDeps) {
     }
 
     if (msg.type === 'TERM_MASTERY_SET' && deps.db) {
+      if (
+        typeof msg.term !== 'string' ||
+        msg.term.trim().length === 0 ||
+        (msg.status !== 'known' && msg.status !== 'learning')
+      ) {
+        sendResponse({ ok: false, error: 'Invalid TERM_MASTERY_SET payload' });
+        return false;
+      }
       void setTermMasteryStatus(deps.db, msg.term, msg.status)
         .then(async (entry) => {
           deps.broadcastToPanels?.({ type: 'MASTERY_UPDATED' });

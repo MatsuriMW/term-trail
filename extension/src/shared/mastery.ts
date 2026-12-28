@@ -38,6 +38,9 @@ export async function setTermMasteryStatus(
 ): Promise<TermMasteryEntry> {
   const trimmed = term.trim();
   const normalizedTerm = trimmed.toLowerCase();
+  if (!normalizedTerm) {
+    throw new Error('Term cannot be empty');
+  }
   const existing = await db.termMastery.get(normalizedTerm);
   const next: TermMasteryEntry = existing
     ? {

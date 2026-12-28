@@ -161,6 +161,21 @@ test('pure-Node auditZipFile reads deflated/stored ZIP entries and catches leaks
     assert.ok(badRes.failures.some((f) => f.includes('Personal/runner host path')));
     assert.ok(badRes.failures.some((f) => f.includes('termTrailAiSettings')));
     assert.ok(badRes.failures.some((f) => f.includes('.map')));
+
+    const zip64 = path.join(tmp, 'zip64.zip');
+    const zip64Buf = Buffer.alloc(22);
+    zip64Buf.writeUInt32LE(0x06054b50, 0);
+    zip64Buf.writeUInt16LE(0xffff, 10);
+    fs.writeFileSync(zip64, zip64Buf);
+    assert.throws(() => readZipEntries(zip64), /ZIP64/i);
+
+    const truncZip = path.join(tmp, 'truncated.zip');
+    const truncBuf = Buffer.alloc(22);
+    truncBuf.writeUInt32LE(0x06054b50, 0);
+    truncBuf.writeUInt16LE(1, 10);
+    truncBuf.writeUInt32LE(999, 16);
+    fs.writeFileSync(truncZip, truncBuf);
+    assert.throws(() => readZipEntries(truncZip), /out of bounds|truncated|Corrupt/i);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

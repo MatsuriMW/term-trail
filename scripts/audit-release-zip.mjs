@@ -55,10 +55,20 @@ export function readZipEntries(zipPath) {
 
   const totalEntries = buf.readUInt16LE(eocdOffset + 10);
   const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error(`Unsupported ZIP64 archive: ${zipPath}`);
+  }
+  if (cdOffset > buf.length) {
+    throw new Error(`Corrupt ZIP archive (central directory out of bounds): ${zipPath}`);
+  }
+
   const entries = new Map();
   let cursor = cdOffset;
 
   for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buf.length) {
+      throw new Error(`Corrupt ZIP central directory header truncated at offset ${cursor}`);
+    }
     if (buf.readUInt32LE(cursor) !== CD_SIG) {
       throw new Error(`Corrupt ZIP central directory at offset ${cursor}`);
     }
@@ -68,17 +78,28 @@ export function readZipEntries(zipPath) {
     const extraLen = buf.readUInt16LE(cursor + 30);
     const commentLen = buf.readUInt16LE(cursor + 32);
     const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    const nextCursor = cursor + 46 + nameLen + extraLen + commentLen;
+    if (nextCursor > buf.length) {
+      throw new Error(`Corrupt ZIP central directory record truncated at offset ${cursor}`);
+    }
     const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
-    cursor += 46 + nameLen + extraLen + commentLen;
+    cursor = nextCursor;
 
     if (name.endsWith('/')) continue;
+    if (localHeaderOffset + 30 > buf.length) {
+      throw new Error(`Corrupt ZIP local file header truncated for entry ${name}`);
+    }
     if (buf.readUInt32LE(localHeaderOffset) !== LFH_SIG) {
       throw new Error(`Corrupt ZIP local file header for entry ${name}`);
     }
     const lfhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const lfhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
     const dataStart = localHeaderOffset + 30 + lfhNameLen + lfhExtraLen;
-    const rawSlice = buf.subarray(dataStart, dataStart + compressedSize);
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buf.length) {
+      throw new Error(`Corrupt ZIP entry data truncated for ${name}`);
+    }
+    const rawSlice = buf.subarray(dataStart, dataEnd);
 
     let data;
     if (method === 0) {

@@ -274,7 +274,12 @@ export class TrailEngine {
         if (trail.activeGroupId !== undefined) {
           draft.groupToTrail[trail.activeGroupId] = trailId;
         }
-        draft.activeFocus = { tabId, nodeId, enteredAt: nowMs };
+        const entry = { tabId, nodeId, enteredAt: nowMs };
+        draft.activeFocus = entry;
+        if (tab.windowId !== undefined) {
+          draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+          draft.activeFocusByWindow[tab.windowId] = entry;
+        }
       }
     });
 
@@ -695,16 +700,29 @@ export class TrailEngine {
 
     await this.db.trails.update(params.trailId, { updatedAt: nowMs });
 
+    let tabWindowId: number | undefined;
+    try {
+      const tab = await this.api.getTab(params.tabId);
+      tabWindowId = tab?.windowId;
+    } catch {
+      tabWindowId = undefined;
+    }
+
     await this.sessionStore.update((draft) => {
       draft.tabToNode[params.tabId] = {
         trailId: params.trailId,
         nodeId: targetNode.id,
       };
-      draft.activeFocus = {
+      const entry = {
         tabId: params.tabId,
         nodeId: targetNode.id,
         enteredAt: nowMs,
       };
+      draft.activeFocus = entry;
+      if (tabWindowId !== undefined) {
+        draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+        draft.activeFocusByWindow[tabWindowId] = entry;
+      }
     });
 
     this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: params.trailId });

@@ -115,4 +115,11 @@ describe('cognitive blind-spot mastery & scanner integration', () => {
     expect(terms).not.toContain('rpc');
     expect(terms).toHaveLength(2);
   });
+
+  it('rejects empty or whitespace-only terms in setTermMasteryStatus', async () => {
+    await expect(setTermMasteryStatus(db, '   ', 'known', 100)).rejects.toThrow(
+      /empty/i
+    );
+    expect(await db.termMastery.count()).toBe(0);
+  });
 });
