@@ -1,6 +1,6 @@
 # 术语探索思维链 Chrome 插件（Term Trail）落地技术方案
 
-> 版本：v2.2 · 2026-12-28（M0–M5 全量落地、架构收口与 Chrome Web Store 0.1.0 提审基线版）
+> 版本：v2.3 · 2026-12-29（开源公开基线、右键顶级深挖、划词防误触与后置检索词全量对齐版）
 > 环境基线：本机实测 `Google Chrome 159.0.8154.113`（macOS）· `Node v24.12.0` · `WXT 0.21.5` · `TypeScript 5.9.3` · `pdfjs-dist 5.4.624`
 > 目标：把 **Wiseone 式术语预标与信源**、**X (Twitter) 深度适配**、**BYOK 隐私直连与思维链增强 AI**、**Chrome 原生 Tab Groups 自动成组**、**PDF 本地文本层**、**认知盲区资产** 与 **跨网站浏览思维链（Side Panel）** 打通为一条完整可验证的 Manifest V3 工程方案。
 
@@ -137,7 +137,7 @@ Wiseone 无公开代码级工程博客，以下 6 项综合自其创始人访谈
 ```
 
 ### 默认隐私与安全边界
-- **最小静态权限**：`host_permissions` 仅静态声明免 Key 只读百科源（Wikipedia / MDN）；`content_scripts.matches` 仅负责在 `http(s)` 页面被动注入脚本，不赋予 Service Worker 任意跨域 `fetch` 权限。所有 BYOK 云端/自定义网关及需要跨域拉流的 PDF，一律通过 `optional_host_permissions` 在用户点击手势里按单域动态授权。
+- **最小静态权限**：`host_permissions` 仅静态声明免 Key 只读百科源（Wikipedia / MDN）；`contextMenus` 仅用于在用户选中文字时注册单条顶级右键菜单「组内深挖「%s」」，不扩大任何主机访问范围；`content_scripts.matches` 仅负责在 `http(s)` 页面被动注入脚本，不赋予 Service Worker 任意跨域 `fetch` 权限。所有 BYOK 云端/自定义网关及需要跨域拉流的 PDF，一律通过 `optional_host_permissions` 在用户点击手势里按单域动态授权。
 - **本地 PDF Worker（零 CDN）**：`wxt.config.ts` 通过 `build:publicAssets` hook 将 `node_modules/pdfjs-dist/build/pdf.worker.min.mjs` 原样打包至扩展根目录 `pdf.worker.min.mjs`（严禁 CDN，严守 `script-src 'self'; object-src 'self';`）；由 `tests/manifest-guard.test.ts` 与 `scripts/audit-release-zip.mjs` 双重机检。
 - **默认排除域与后台落库拦截**：邮箱、密码管理器、网银/支付、内网地址及用户自定义黑名单不注入正文扫描，也不上传任何内容到外部接口。Background 侧同步经 `src/shared/privacy.ts` 的 `isExcludedTrailUrl()` 拦截敏感/内部 URL 落库，仅通过 `parsed.pathname.toLowerCase().endsWith('.pdf')` 显式放行本地 `file:///*.pdf` 以便侧栏解析。
 - **最小上下文传输**：调用端侧或 BYOK LLM 释义时，仅发送「术语 + 所在段落前后 1–2 句（≤ 200 字）」，不发送整页全文或表单输入。
@@ -186,12 +186,12 @@ flowchart LR
 ### Typed Message & Port Contract（已落地核心协议）
 
 - **单次请求（`chrome.runtime.sendMessage`）与发送方守卫**：
-  - Content Script → SW：`TERM_LOOKUP_REQUEST`、`TERM_NOTE_SAVE`（含 `selector` / `engine` / `sources`）、`PAGE_SAVED_LOOKUPS_REQUEST`、`PAGE_SUMMARY_REPORT`、`TERM_SEARCH_OPEN`、`LINK_CLICK_INTENT`、`MASTERY_GET_SNAPSHOT`、`TERM_MASTERY_SET`、`OPEN_SIDE_PANEL`（SW 零 `await` 同步调 `chrome.sidePanel.open({ windowId })`）。
+  - Content Script / Side Panel → SW：`TERM_LOOKUP_REQUEST`、`TERM_NOTE_SAVE`（含 `selector` / `engine` / `sources`）、`PAGE_SAVED_LOOKUPS_REQUEST`、`PAGE_SUMMARY_REPORT`、`TERM_SEARCH_OPEN`（含可选 `windowId`，供 Side Panel PDF 场景解析活跃标签）、`LINK_CLICK_INTENT`、`MASTERY_GET_SNAPSHOT`、`TERM_MASTERY_SET`、`OPEN_SIDE_PANEL`（SW 零 `await` 同步调 `chrome.sidePanel.open({ windowId })`）。
   - Side Panel → SW：`PANEL_FOCUS_OR_RESTORE_NODE`（带 `windowId`）、`PANEL_ADD_TAKEAWAY`、`PANEL_RENAME_TRAIL`、`PANEL_TOGGLE_HIGHLIGHTS`（带 `windowId`）、`TERM_MASTERY_SET`、`PDF_FETCH_BYTES`（校验 `optional_host_permissions` 后 `credentials: 'include'` 返回 base64，25 MB 上限）、`PANEL_STORE_PAGE_SUMMARY`。
   - Options → SW：`AI_TEST_CONNECTION`、`AI_GET_PUBLIC_PREFS`。
   - 诊断通道（规范命名）：`DIAG_SESSION_GET`、`DIAG_SESSION_UPSERT`、`DIAG_DB_COUNTS`（由原 `M0_*` 统一收口重命名）。
   - 扩展页权限守卫：`isExtensionPageSender()`（`src/background/message-router.ts`）先校验 `sender.id === chrome.runtime.id` 再检查 `!sender.tab`，若存在 `sender.tab`（如在浏览器标签页中直接打开的 `options.html` / `sidepanel.html`），则额外校验 `sender.url` 以 `chrome.runtime.getURL('')` 开头，既兼容标签页托管扩展页又拒绝宿主网页与跨扩展伪造调用。
-  - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`；SW → Content 请求：`GET_SELECTION_CONTEXT`（右键菜单「组内深挖」抓取当前选区语境与站点锚点）。
+  - SW → Content / Panel 广播：`TOGGLE_HIGHLIGHTS`、`SPA_NAVIGATED`、`SETTINGS_UPDATED`（含 `hoverPreview`、`selectionPopup`、`publicAiPrefs`）、`TRAIL_UPDATED`、`ACTIVE_TAB_CHANGED`（带 `windowId`）、`MASTERY_UPDATED`、`AI_STATUS_CHANGED`、`SIDE_PANEL_VISIBILITY`；SW → Content 请求：`GET_SELECTION_CONTEXT`（右键菜单「组内深挖」抓取当前非折叠选区语境与站点锚点，响应契约为 `SelectionContextResponse`）。
 - **长连接流式通道（`chrome.runtime.Port`）**：
   - `term-stream`：悬浮卡术语解释流式分片（供 Content Script 接入，支持 `AbortController` 断线取消；当前仅读取 `port.sender?.tab?.id` 解析思维链上下文，未在接入侧校验 `sender.id`）。
   - `trail-chat-stream`：Side Panel `TRAIL_SUMMARY_REQUEST`（收敛报告）与 `TRAIL_ASK_REQUEST`（Ask the Trail 跨页带引用问答），接入时经 `rejectNonExtensionPort()`（基于 `isExtensionPageSender()`）拦截非扩展页面。
@@ -360,7 +360,22 @@ export interface LocalUsageStats {
   outputTokens: number;
   cacheHits: number;
 }
+
+export interface SelectionContextResponse {
+  ok: boolean;
+  contextSnippet: string;            // 折叠选区时返回 ''，避免误带正文无关语境
+  sourceUrl: string;
+  sourceTitle: string;
+  anchorScopeId?: string;
+  isMultiTopicFeed?: boolean;
+}
 ```
+
+### 交互偏好持久化键（`src/shared/constants.ts`）
+
+- `SETTINGS_KEY_HOVER = 'termTrailHoverPreview'`（默认 `false`）：450ms 悬停预览开关。
+- `SETTINGS_KEY_SELECTION_POPUP = 'termTrailSelectionPopup'`（默认 `false`）：划词自动弹出悬浮卡开关（关闭时按住 `Option/Alt` 划选 2–24 字仍可临时呼出；Side Panel 与 Options 通过 `chrome.storage.onChanged` 与 `SETTINGS_UPDATED` 双向同步）。
+- `SETTINGS_KEY_SEARCH_SUFFIX = 'termTrailSearchSuffix'`（默认 `DEFAULT_SEARCH_SUFFIX = '什么意思'`）：`mode: 'search'` 深挖统一后置词（`normalizeSearchSuffix` 区分未设置与用户主动清空 `''`）。
 
 ---
 
@@ -466,7 +481,8 @@ export async function openTermSearchInGroup(params: {
 ```
 
 - **组命名规则**：首次建组取「根文章主题关键词（≤ 18 字符）」或首个触发术语；支持用户在侧栏重命名后同步回写 `chrome.tabGroups.update`。
-- **检索后置词**：所有 `mode: 'search'` 深挖（高亮词、划词、侧栏 PDF）在消歧后统一追加可配置后置词（默认 `什么意思`，在设置页可编辑或清空恢复原词搜索），自动去重且不污染 `term`、组名与思维链标题。
+- **统一深挖执行器与检索后置词**：所有 `mode: 'search'` 深挖入口（高亮词悬浮卡、划词悬浮卡、右键顶级菜单「组内深挖「%s」」、侧栏 PDF）统一收口至 `runTermSearchDeepDive()`（`src/background/search-deep-dive.ts`），在消歧后经 `applySearchQuerySuffix()` 追加可配置后置词（默认 `什么意思`，在设置页可编辑或清空恢复原词搜索），自动去重（含空格/无空格/大小写/末尾标点）且不污染 `term`、组名与思维链标题；`direct_ref` 不追加后置词。
+- **右键顶级菜单**：`src/background/context-menu.ts` 在 `onInstalled` / `onStartup` 幂等注册**单条**顶级 `contexts: ['selection']` 菜单项（无 `parentId` 与同级项），确保 Chrome 直接置于顶层而非折叠进子菜单；点击时经双重 `isExcludedTrailUrl()` 隐私校验并通过 250ms 超时的 `GET_SELECTION_CONTEXT` 回传非折叠选区（`!selection.isCollapsed`）富语境与 X/Twitter 锚点，受限页/PDF 平滑回退 `info.pageUrl` / `tab.title`。
 - **组配色规则**：从 Chrome 9 色中轮换分配低刺眼色（优先 `blue / cyan / green / purple / orange`），避免默认全灰难以区分并行调研主题。
 
 ### 机制 C：跨网站浏览思维链归因状态机
@@ -621,9 +637,13 @@ Content Script 优先监听 Chrome 102+ 原生 **`window.navigation` 的 `naviga
 ```text
 term-trail/
 ├── .agents/skills/verify/SKILL.md   # 统一验证入口说明
-├── .github/workflows/ci.yml         # Private 仓 GCP self-hosted runner CI + gitleaks
+├── .github/workflows/ci.yml         # Public 仓 GitHub Actions ubuntu-latest CI + gitleaks
+├── .gitattributes                   # 跨平台行尾锁定（LF / CRLF）与二进制保护
+├── LICENSE                          # MIT License
+├── README.md                        # 英文主 README
+├── README.zh-CN.md                  # 简体中文完整 README
 ├── docs/
-│   ├── technical-spec.md            # 本文档（v2.2 M0–M5 全量落地与 CWS 0.1.0 提审基线版）
+│   ├── technical-spec.md            # 本文档（v2.3 开源公开基线与全量功能对齐版）
 │   ├── privacy-policy.md            # Chrome Web Store 隐私说明（线上同步 matsuri.site）
 │   └── prototype/                   # 零依赖可交互设计原型
 ├── scripts/
@@ -688,17 +708,21 @@ term-trail/
     │       └── privacy.ts           # 默认隐私排除域与后台 isExcludedTrailUrl
     └── tests/                       # 19 个单测/fuzz/manifest 守卫套件
 
-### 6.2 M0–M5 交付与验证总表（2026-12-28）
+### 6.2 交付与验证总表（2026-12-29）
 
 | 里程碑 | 分支 / PR | 状态 | 关键验证证据 |
 | --- | --- | --- | --- |
-| **M0** | `main` (`de765ba`) | 已合并 | WXT MV3 底座、Dexie 六表、`SessionStateMutex`、`verify-loop` + GCP Runner + `review-loop` 纳管 |
+| **M0** | `main` (`de765ba`) | 已合并 | WXT MV3 底座、Dexie 六表、`SessionStateMutex`、`verify-loop` + CI + 自动化评审基线 |
 | **M1 + M2** | PR #1 (`feat/core-mvp-highlights-tab-groups-x-adapter`) | 已合并 | 通用站零 DOM 侵入高亮、零竞态成组、X 独立 Tab Group 与 `t.co` 302 合并 Chrome 159 实测通过 |
 | **M3** | PR #5 (`feat/ai-nano-byok-streaming-options`) | 已合并 | 双槽路由、7 天缓存、SSE 流式取消协议、扩展页校验、Gemini 复审 `approved` |
 | **M4** | PR #3 (`feat/dag-reanchor-deep-ai-pdf`) | 已合并 | 22 节点 DAG 零重叠、AI 收敛总结、Ask the Trail、`pdf.worker.min.mjs` 零 CSP 报错、25 MB 流式上限、动态回标重试 |
 | **M5 + 验证加固** | PR #4 (`feat/mastery-multiwindow-release-audit`) | 已合并 | `verify:full` 8/8 PASS（纯 Node `audit-release-zip.mjs`）、`e2e-chrome-smoke.mjs` 0 异常、`isExtensionPageSender`、`gitleaks` 0 leaks |
 | **Nano 修复与模块化拆分** | PR #6 (`fix/nano-download-privacy-and-structure`) | 已合并（`e429c8e`） | Gemini 复审 `approved`；修复 `expectedOutputs` 传入 `'zh'` 导致的 `NotSupportedError` 并透出真实诊断（真机 Chrome 159 实测 `Gemini Nano 下载 1%`）；拆分 `builtin-summarizer`、`slot-runner`/`deep-router`、`message-router`/`port-handlers`、`term-card-ui` 与 5 个 sidepanel 视图模块；接入 `isExcludedTrailUrl`、重命名 `DIAG_*`、迁移 `docs/prototype/` |
 | **CWS 图标与商店元数据** | PR #7 (`chore/cws-icons-and-store-metadata`) | 已合并（`b5b42e2`） | Gemini 复审 `approved`；补齐 `16/32/48/128` PNG 图标、替换去商标 `manifest.description`、`manifest-guard.test.ts` 与 `audit-release-zip.mjs` 接入图标校验，`verify:full` 8/8 PASS |
+| **规格基线同步（v2.2）** | PR #8 (`docs/sync-spec-v2-2-cws-release`) | 已合并（`ba81928`） | 同步技术规格 v2.2 与 CWS 0.1.0 提审记录，对齐 `term-stream` 端口校验描述 |
+| **划词防误触与后置检索词** | PR #9 (`feat/selection-toggle-and-search-suffix`) | 已合并（`fa699c2`） | 默认关闭划词弹窗（含 `Option/Alt` 临时呼出与双端同步开关）、默认后置词「什么意思」（自动去重、不污染组名）、抽离 `search-deep-dive.ts`；`verify:full` 8/8 + Chrome E2E 全绿 |
+| **右键顶级深挖菜单** | PR #11 (`feat/context-menu-deep-dive`) | 已合并（`3bbfd34`） | 新增 `contextMenus` 单条顶级项「组内深挖「%s」」、`GET_SELECTION_CONTEXT`（含 `!selection.isCollapsed` 防护）与 X/Twitter 锚点透传；`verify:full` 8/8 + Chrome E2E 全绿（`ctx-menu=ok, exceptions=0`） |
+| **开源公开基线与文档全量更新** | PR #12 (`chore/open-source-ci-and-docs`) | 待合并 | 仓库已公开（MIT）并解绑自托管 Runner；CI 切换至 `ubuntu-latest` 且跑绿、中英双语 `README.md` / `README.zh-CN.md`、规格升级至 `v2.3` |
 
 ### 6.3 Chrome Web Store 发布与提审记录（2026-12-28）
 
@@ -711,5 +735,5 @@ term-trail/
 | **分发范围与定价** | `Free of charge` · `Public` · `All regions` |
 | **隐私政策 URL** | `https://matsuri.site/legal/term-trail-privacy/`（`HTTP 200`） |
 | **商店视觉素材** | `128×128` PNG 图标、4 张 `1280×800` 24-bit RGB PNG 截图、`440×280` 24-bit RGB PNG 小推广图 |
-| **权限与数据声明** | 逐项填写 8 项权限说明；零开发者收集数据；3 项开发者政策声明全部勾选（当前表单无独立 Remote code 项） |
+| **权限与数据声明** | 逐项填写 8 项权限说明；零开发者收集数据；3 项开发者政策声明全部勾选（当前表单无独立 Remote code 项）；注：`v0.1.1+` 下次上传须补充 `contextMenus` 权限用途说明 |
 | **提审状态** | **`Pending review`**（2026-12-28 已确认 Broad Host Permissions 提示并提交；因 `content_scripts.matches` 覆盖 `http(s)://*/*`，可能触发深度合规审校） |
