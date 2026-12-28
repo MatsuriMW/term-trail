@@ -618,7 +618,7 @@ export default defineContentScript({
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'GET_SELECTION_CONTEXT') {
         const selection = window.getSelection();
-        if (selection && selection.rangeCount > 0) {
+        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
           const range = selection.getRangeAt(0).cloneRange();
           const contextSnippet = adapter
             ? adapter.extractRichContext(range)

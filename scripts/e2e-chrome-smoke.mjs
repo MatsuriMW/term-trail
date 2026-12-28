@@ -533,6 +533,36 @@ async function main() {
       throw new Error(`GET_SELECTION_CONTEXT check failed: ${JSON.stringify(ctxVal)}`);
     }
 
+    // Collapsed caret must not leak unrelated paragraph context.
+    await art.send('Runtime.evaluate', {
+      expression: `(() => {
+        const p = document.querySelector('article p');
+        const textNode = p?.firstChild;
+        if (textNode) {
+          const r = document.createRange();
+          r.setStart(textNode, 0);
+          r.collapse(true);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      })()`,
+    });
+    const collapsedResp = await sp.send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const [tab] = await chrome.tabs.query({ url: '${articleUrl}*' });
+        return await chrome.tabs.sendMessage(tab.id, {
+          type: 'GET_SELECTION_CONTEXT',
+          selectionText: 'InputWord',
+        });
+      })()`,
+    });
+    if (!collapsedResp.result.value?.ok || collapsedResp.result.value.contextSnippet !== '') {
+      throw new Error(`Collapsed GET_SELECTION_CONTEXT check failed: ${JSON.stringify(collapsedResp.result.value)}`);
+    }
+
     const spErrs = sp.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     const artErrs = art.events.filter((e) => e.method === 'Runtime.exceptionThrown').length;
     if (spErrs > 0 || artErrs > 0) {
