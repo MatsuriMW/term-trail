@@ -8,6 +8,7 @@ import {
   type TabLike,
   type TabsOrchestratorApi,
 } from '../src/background/tab-group-orchestrator';
+import { isExcludedTrailUrl } from '../src/shared/privacy';
 import { TrailEngine } from '../src/background/trail-engine';
 import { TermTrailDb, createSessionStore } from '../src/shared/db';
 
@@ -731,5 +732,63 @@ describe('Tab group orchestrator & TrailEngine', () => {
     expect((await db.nodes.get('new-node'))?.pageSummary).toBe(
       'PagedAttention reduces KV cache waste.'
     );
+  });
+
+  it('excludes sensitive hosts and allows local file PDFs in trail recording', async () => {
+    expect(isExcludedTrailUrl('https://mail.google.com/mail/u/0/')).toBe(true);
+    expect(isExcludedTrailUrl('https://my.1password.com/vault')).toBe(true);
+    expect(isExcludedTrailUrl('chrome://extensions')).toBe(true);
+    expect(isExcludedTrailUrl('file:///tmp/paper.pdf')).toBe(false);
+    expect(isExcludedTrailUrl('file:///tmp/notes.html')).toBe(true);
+
+    const env = createFakeChromeEnv();
+    const sessionStore = createMemorySessionStore();
+    const engine = new TrailEngine({
+      db,
+      sessionStore,
+      api: env.api,
+      broadcastToPanels: () => {},
+      now: () => nowValue,
+    });
+
+    const rootTab: TabLike = {
+      id: 70,
+      windowId: 1,
+      index: 0,
+      groupId: -1,
+      url: 'https://example.com/research',
+      title: 'Research Start',
+    };
+    env.tabs.set(70, rootTab);
+    await engine.ensureTrailForSourceTab(rootTab, rootTab.url!, rootTab.title!);
+
+    expect(
+      await engine.recordLinkClickIntent(70, {
+        href: 'https://mail.google.com/mail/u/0/#inbox',
+        anchorText: 'Gmail',
+        contextSnippet: 'Open inbox',
+      })
+    ).toBeNull();
+    expect(
+      await engine.handleNavigationCommitted({
+        tabId: 70,
+        url: 'https://mail.google.com/mail/u/0/#inbox',
+        transitionType: 'link',
+        frameId: 0,
+        title: 'Gmail',
+      })
+    ).toBeNull();
+    expect(
+      await engine.handleNavigationCommitted({
+        tabId: 70,
+        url: 'https://my.1password.com/vault',
+        transitionType: 'link',
+        frameId: 0,
+        title: '1Password',
+      })
+    ).toBeNull();
+
+    expect(await db.nodes.count()).toBe(1);
+    expect(await db.edges.count()).toBe(0);
   });
 });

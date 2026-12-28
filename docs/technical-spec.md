@@ -603,9 +603,9 @@ term-trail/
 ├── .agents/skills/verify/SKILL.md   # 统一验证入口说明
 ├── .github/workflows/ci.yml         # Private 仓 GCP self-hosted runner CI + gitleaks
 ├── docs/
-│   ├── technical-spec.md            # 本文档（v2.0 落地对齐版）
-│   └── privacy-policy.md            # Chrome Web Store 隐私说明
-├── prototype/                       # 零依赖可交互原型
+│   ├── technical-spec.md            # 本文档（v2.1 模块化拆分与隐私加固版）
+│   ├── privacy-policy.md            # Chrome Web Store 隐私说明
+│   └── prototype/                   # 零依赖可交互设计原型
 ├── scripts/
 │   ├── verify-loop.mjs              # 零依赖 diff 路由验证器（verify-loop-ops v3 契约）
 │   ├── verify-loop.test.mjs         # verify-loop 与纯 Node ZIP 解析器单测
@@ -616,25 +616,41 @@ term-trail/
     ├── wxt.config.ts                # MV3 清单、最小权限与 build:publicAssets 本地 pdf.worker.min.mjs
     ├── package.json                 # wxt 0.21.5, defuddle, dexie, pdfjs-dist 5.4.624, vitest, jsdom
     ├── src/
-    │   ├── entrypoints/
-    │   │   ├── background.ts        # SW 编排、nano-window-bridge / term-stream / trail-chat-stream、PDF 拉流
-    │   │   ├── content/{index.ts,style.css} # SiteAdapter、4 层 CSS.highlights、312px px-only Shadow UI
-    │   │   ├── sidepanel/{index.html,main.ts,style.css} # 大纲链/SVG DAG/盲区、历史检索、PDF 卡片、Ask the Trail
+    │   ├── entrypoints/             # WXT 薄入口（仅挂载真实入口，防止误扫产生多余页面）
+    │   │   ├── background.ts        # SW 引导与 Chrome 事件接线
+    │   │   ├── content/{index.ts,style.css} # 适配器调度、4 层 CSS.highlights 与事件捕获
+    │   │   ├── sidepanel/{index.html,main.ts,style.css} # 侧栏协调、检索、AI 追问抽屉
     │   │   └── options/{index.html,main.ts,style.css}   # 双槽位 BYOK、单域授权撤销、Nano 下载与用量统计
+    │   ├── background/
+    │   │   ├── message-router.ts    # runtime.onMessage 分发与 isExtensionPageSender 守卫
+    │   │   ├── port-handlers.ts     # nano-window-bridge / term-stream / trail-chat-stream 端口管理
+    │   │   ├── tab-group-orchestrator.ts # Tab Groups 安全编排与占位页重试
+    │   │   └── trail-engine.ts      # 思维链领域引擎（含 isExcludedTrailUrl 隐私拦截）
+    │   ├── content/
+    │   │   └── term-card-ui.ts      # 312px px-only Shadow DOM 术语浮卡与流式取消控制器
+    │   ├── sidepanel/
+    │   │   ├── nano-bridge.ts       # Side Panel 端侧 Nano/Summarizer 宿主桥与真实错误诊断横幅
+    │   │   ├── pdf-panel.ts         # PDF 权限检测、本地 worker 提取与术语芯片
+    │   │   ├── graph-view.ts        # 零重叠分层 SVG DAG 视图
+    │   │   ├── outline-view.ts      # 缩进大纲视图与收获摘录表单
+    │   │   └── mastery-view.ts      # 认知盲区与已懂管理视图
     │   ├── ai/
-    │   │   ├── router.ts            # Fast/Deep 双槽路由、7 天缓存、收敛总结、Ask the Trail
+    │   │   ├── slot-runner.ts       # 共享 BYOK 槽位执行器与中断/月份工具（无环依赖）
+    │   │   ├── router.ts            # Fast 术语双槽路由、7 天缓存、消歧与连通性测试
+    │   │   ├── deep-router.ts       # Deep 收敛总结与 Ask the Trail 跨页推理
     │   │   ├── prompts.ts           # 递进解释、消歧、收敛报告、跨页问答提示词
     │   │   ├── settings-store.ts    # chrome.storage.local 密钥隔离
     │   │   ├── origin-permissions.ts # optional_host_permissions 单域授权与 STATIC_ORIGINS 过滤
     │   │   ├── sse-parser.ts        # UTF-8 跨分片安全 SSE 解析
-    │   │   └── providers/           # builtin-nano, openai-compatible, anthropic, gemini-api, wiki-mdn
+    │   │   └── providers/           # builtin-nano（仅 LanguageModel，expectedOutputs=['en'] + 回退）, builtin-summarizer, openai-compatible, anthropic, gemini-api, wiki-mdn
     │   ├── adapters/
     │   │   ├── generic.ts           # Defuddle 克隆抽取 + 文本密度门禁 + 视口懒加载
     │   │   ├── x-twitter.ts         # XAdapter（data-testid、捕获拦截、Quote 拼接、t.co 合并）
     │   │   ├── registry.ts          # 适配器调度
     │   │   └── pdf.ts               # Side Panel Window 懒加载 pdfjs-dist 文本层提取
     │   └── shared/
-    │       ├── models.ts            # 全量类型与消息契约
+    │       ├── constants.ts         # 共享持久化键（SETTINGS_KEY_HOVER）
+    │       ├── models.ts            # 全量类型与消息契约（DIAG_*）
     │       ├── db.ts                # Dexie.js v2 六表 + SessionStateMutex + storage.session
     │       ├── highlight-style.ts   # Light DOM 4 层 ::highlight() 注入
     │       ├── term-scanner.ts      # Intl.Segmenter 中文过滤 + 盲区优先 + known 静默
@@ -644,7 +660,7 @@ term-trail/
     │       ├── mastery.ts           # 盲区计数（>=2）、已懂静默、复习卡草稿导出
     │       ├── export-markdown.ts   # Mermaid 思维链 Markdown 导出
     │       ├── url-utils.ts         # URL 规范化、搜索页识别、短链识别
-    │       └── privacy.ts           # 默认隐私排除域
+    │       └── privacy.ts           # 默认隐私排除域与后台 isExcludedTrailUrl
     └── tests/                       # 16 个单测/fuzz/manifest 守卫套件
 
 ### 6.2 M0–M5 交付与验证总表（2026-12-28）
@@ -652,7 +668,8 @@ term-trail/
 | 里程碑 | 分支 / PR | 状态 | 关键验证证据 |
 | --- | --- | --- | --- |
 | **M0** | `main` (`de765ba`) | 已合并 | WXT MV3 底座、Dexie 六表、`SessionStateMutex`、`verify-loop` + GCP Runner + `review-loop` 纳管 |
-| **M1 + M2** | PR #1 (`feat/core-mvp-highlights-tab-groups-x-adapter`) | Ready / CI + 审查中 | 通用站零 DOM 侵入高亮、零竞态成组、X 独立 Tab Group 与 `t.co` 302 合并 Chrome 159 实测通过 |
-| **M3** | PR #2 (`feat/ai-nano-byok-streaming-options`) | Draft（stacked on #1） | 双槽路由、7 天缓存、Anthropic/OpenAI SSE 实测通过、`manifest-guard` 零密钥泄漏 |
-| **M4** | PR #3 (`feat/dag-reanchor-deep-ai-pdf`) | Draft（stacked on #2） | 22 节点 DAG 零重叠、AI 收敛总结、Ask the Trail、`pdf.worker.min.mjs` 零 CSP 报错、开头插两段 `TextQuoteSelector` 回标实测通过 |
-| **M5 + 验证加固** | PR #4 (`feat/mastery-multiwindow-release-audit`) | Draft（stacked on #3） | `verify:full` 8/8 PASS（含纯 Node `audit-release-zip.mjs`）、`e2e-chrome-smoke.mjs` 实测双窗口隔离/盲区高亮/历史检索/0 异常、`gitleaks` 0 leaks |
+| **M1 + M2** | PR #1 (`feat/core-mvp-highlights-tab-groups-x-adapter`) | 已合并 | 通用站零 DOM 侵入高亮、零竞态成组、X 独立 Tab Group 与 `t.co` 302 合并 Chrome 159 实测通过 |
+| **M3** | PR #5 (`feat/ai-nano-byok-streaming-options`) | 已合并 | 双槽路由、7 天缓存、SSE 流式取消协议、扩展页校验、Gemini 复审 `approved` |
+| **M4** | PR #3 (`feat/dag-reanchor-deep-ai-pdf`) | 已合并 | 22 节点 DAG 零重叠、AI 收敛总结、Ask the Trail、`pdf.worker.min.mjs` 零 CSP 报错、25 MB 流式上限、动态回标重试 |
+| **M5 + 验证加固** | PR #4 (`feat/mastery-multiwindow-release-audit`) | 已合并 | `verify:full` 8/8 PASS（纯 Node `audit-release-zip.mjs`）、`e2e-chrome-smoke.mjs` 0 异常、`isExtensionPageSender`、`gitleaks` 0 leaks |
+| **Nano 修复与模块化拆分** | PR #6 (`fix/nano-download-privacy-and-structure`) | 进行中 | 修复 `expectedOutputs` 传入 `'zh'` 导致的 `NotSupportedError` 并透出真实诊断；拆分 `builtin-summarizer`、`slot-runner`/`deep-router`、`message-router`/`port-handlers`、`term-card-ui` 与 5 个 sidepanel 视图模块；接入 `isExcludedTrailUrl`、重命名 `DIAG_*`、迁移 `docs/prototype/` |

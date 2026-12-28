@@ -4,9 +4,9 @@ Wiseone-style term lookup, deterministic Chrome Tab Groups, and cross-site thoug
 
 ## Layout
 
-- `docs/technical-spec.md`: architecture specification (v2.0, synced with M0–M5 implementation)
+- `docs/technical-spec.md`: architecture specification (v2.1, synced with modular refactor & Nano fix)
 - `docs/privacy-policy.md`: Chrome Web Store privacy policy
-- `prototype/`: zero-dependency interactive prototype
+- `docs/prototype/`: zero-dependency interactive design prototype
 - `extension/`: WXT + TypeScript + Defuddle + Dexie.js + local `pdfjs-dist` Chrome extension
 - `scripts/verify-loop.mjs`: zero-dependency diff-routed verification runner (`verify-loop-ops` v3 contract)
 - `scripts/audit-release-zip.mjs`: pure-Node production zip auditor (zero external `unzip` dependency)

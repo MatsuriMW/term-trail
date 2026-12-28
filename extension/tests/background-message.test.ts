@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createBackgroundMessageListener } from '../src/entrypoints/background';
+import {
+  createBackgroundMessageListener,
+  isExtensionPageSender,
+} from '../src/background/message-router';
 import { createSessionStore } from '../src/shared/db';
 
 function createMemoryStore() {
@@ -37,7 +40,7 @@ describe('Background message contract', () => {
     expect(keepOpen).toBe(false);
   });
 
-  it('persists and retrieves session hot state via M0_SESSION_UPSERT and M0_SESSION_GET', async () => {
+  it('persists and retrieves session hot state via DIAG_SESSION_UPSERT and DIAG_SESSION_GET', async () => {
     const sessionStore = createMemoryStore();
     const broadcastToPanels = vi.fn();
     const listener = createBackgroundMessageListener({
@@ -53,7 +56,7 @@ describe('Background message contract', () => {
     }>((resolve) => {
       const keepOpen = listener(
         {
-          type: 'M0_SESSION_UPSERT',
+          type: 'DIAG_SESSION_UPSERT',
           tabId: 12,
           trailId: 'trail-1',
           nodeId: 'node-1',
@@ -80,7 +83,7 @@ describe('Background message contract', () => {
       state: { groupToTrail: Record<number, string> };
     }>((resolve) => {
       listener(
-        { type: 'M0_SESSION_GET' },
+        { type: 'DIAG_SESSION_GET' },
         {} as chrome.runtime.MessageSender,
         (resp) => resolve(resp as never)
       );
@@ -169,5 +172,58 @@ describe('Background message contract', () => {
     });
     expect(summaryResp.ok).toBe(false);
     expect(updateNodePageSummary).not.toHaveBeenCalled();
+  });
+
+  it('allows tab-hosted chrome-extension:// senders and blocks web-tab senders for panel and diagnostic messages', async () => {
+    expect(
+      isExtensionPageSender({
+        tab: { id: 1, windowId: 1 },
+        url: 'chrome-extension://abcdefghijklmnop/sidepanel.html',
+      } as chrome.runtime.MessageSender)
+    ).toBe(true);
+    expect(
+      isExtensionPageSender({
+        tab: { id: 1, windowId: 1 },
+        url: 'https://example.com/article',
+      } as chrome.runtime.MessageSender)
+    ).toBe(false);
+
+    const listener = createBackgroundMessageListener({
+      sidePanelOpen: vi.fn().mockResolvedValue(undefined),
+      sessionStore: createMemoryStore(),
+      readDbCounts: vi.fn(),
+      db: {} as never,
+      tabsApi: {} as never,
+      engine: {
+        addTakeaway: vi.fn(),
+        renameTrail: vi.fn(),
+      } as never,
+      toggleActiveTabHighlights: vi.fn(),
+    });
+
+    const restrictedMessages = [
+      { type: 'PANEL_FOCUS_OR_RESTORE_NODE', trailId: 't1', nodeId: 'n1' },
+      { type: 'PANEL_ADD_TAKEAWAY', trailId: 't1', nodeId: 'n1', text: 'hi' },
+      { type: 'PANEL_RENAME_TRAIL', trailId: 't1', title: 'new' },
+      { type: 'PANEL_TOGGLE_HIGHLIGHTS' },
+      { type: 'DIAG_SESSION_GET' },
+      { type: 'DIAG_SESSION_UPSERT', tabId: 1, trailId: 't1', nodeId: 'n1' },
+      { type: 'DIAG_DB_COUNTS' },
+    ];
+
+    for (const msg of restrictedMessages) {
+      const resp = await new Promise<{ ok: boolean }>((resolve) => {
+        const keepOpen = listener(
+          msg,
+          {
+            tab: { id: 9, windowId: 1 },
+            url: 'https://evil.example/page',
+          } as chrome.runtime.MessageSender,
+          (r) => resolve(r as never)
+        );
+        expect(keepOpen).toBe(false);
+      });
+      expect(resp.ok).toBe(false);
+    }
   });
 });

@@ -390,22 +390,22 @@ export type PanelToSwMessage =
       summary: string;
     };
 
-export type M0DiagnosticMessage =
-  | { type: 'M0_SESSION_GET' }
+export type DiagnosticMessage =
+  | { type: 'DIAG_SESSION_GET' }
   | {
-      type: 'M0_SESSION_UPSERT';
+      type: 'DIAG_SESSION_UPSERT';
       tabId: number;
       trailId: string;
       nodeId: string;
       groupId?: number;
     }
-  | { type: 'M0_DB_COUNTS' };
+  | { type: 'DIAG_DB_COUNTS' };
 
 export type IncomingSwMessage =
   | ContentToSwMessage
   | PanelToSwMessage
   | OptionsToSwMessage
-  | M0DiagnosticMessage;
+  | DiagnosticMessage;
 
 export type SwToContentMessage =
   | { type: 'TOGGLE_HIGHLIGHTS' }

@@ -1,3 +1,5 @@
+import { isIgnoredInternalUrl } from './url-utils';
+
 export const DEFAULT_EXCLUDED_MATCHES = [
   '*://mail.google.com/*',
   '*://outlook.live.com/*',
@@ -31,4 +33,25 @@ export function isExcludedUrl(rawUrl: string): boolean {
   return DEFAULT_EXCLUDED_HOST_PATTERNS.some((pattern) =>
     pattern.test(parsed.hostname)
   );
+}
+
+/**
+ * Background trail-recording exclusion check.
+ * Allows local file:// PDFs while blocking internal browser schemes,
+ * non-http(s) URLs, localhost, and sensitive domains (Gmail/Outlook/password managers).
+ */
+export function isExcludedTrailUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl || isIgnoredInternalUrl(rawUrl)) {
+    return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return true;
+  }
+  if (parsed.protocol === 'file:' && /\.pdf($|[?#])/i.test(rawUrl)) {
+    return false;
+  }
+  return isExcludedUrl(rawUrl);
 }

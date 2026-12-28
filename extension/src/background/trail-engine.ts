@@ -12,6 +12,7 @@ import type {
   TrailNode,
   TriggerKind,
 } from '../shared/models';
+import { isExcludedTrailUrl } from '../shared/privacy';
 import {
   deriveTrailTitle,
   detectSearchHub,
@@ -40,6 +41,27 @@ export interface TrailEngineDeps {
   api: TabsOrchestratorApi;
   broadcastToPanels: (msg: SwToPanelMessage) => void;
   now?: () => number;
+}
+
+function setActiveFocus(
+  draft: {
+    activeFocus?: { tabId: number; nodeId: string; enteredAt: number };
+    activeFocusByWindow?: Record<
+      number,
+      { tabId: number; nodeId: string; enteredAt: number }
+    >;
+  },
+  windowId: number | undefined,
+  tabId: number,
+  nodeId: string,
+  enteredAt: number
+): void {
+  const entry = { tabId, nodeId, enteredAt };
+  draft.activeFocus = entry;
+  if (windowId !== undefined) {
+    draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
+    draft.activeFocusByWindow[windowId] = entry;
+  }
 }
 
 export class TrailEngine {
@@ -172,6 +194,9 @@ export class TrailEngine {
     if (tabId === undefined) {
       throw new Error('Tab id is required to ensure trail');
     }
+    if (isExcludedTrailUrl(sourceUrl)) {
+      throw new Error('Excluded URL cannot be added to a trail');
+    }
 
     const isMultiTopic = Boolean(options?.isMultiTopicFeed && options?.anchorScopeId);
     const scopeId = options?.anchorScopeId;
@@ -274,12 +299,7 @@ export class TrailEngine {
         if (trail.activeGroupId !== undefined) {
           draft.groupToTrail[trail.activeGroupId] = trailId;
         }
-        const entry = { tabId, nodeId, enteredAt: nowMs };
-        draft.activeFocus = entry;
-        if (tab.windowId !== undefined) {
-          draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
-          draft.activeFocusByWindow[tab.windowId] = entry;
-        }
+        setActiveFocus(draft, tab.windowId, tabId, nodeId, nowMs);
       }
     });
 
@@ -297,7 +317,7 @@ export class TrailEngine {
       isMultiTopicFeed?: boolean;
     }
   ): Promise<PendingIntent | null> {
-    if (isIgnoredInternalUrl(payload.href)) {
+    if (isExcludedTrailUrl(payload.href)) {
       return null;
     }
 
@@ -410,7 +430,7 @@ export class TrailEngine {
         (intent) => intent.expiresAt > nowMs
       );
       const expectedNormalized =
-        url && !isIgnoredInternalUrl(url) && !isRedirectShortenerUrl(url)
+        url && !isExcludedTrailUrl(url) && !isRedirectShortenerUrl(url)
           ? normalizeUrl(url)
           : undefined;
 
@@ -447,7 +467,7 @@ export class TrailEngine {
         sourceNodeId: source.nodeId,
         trailId: source.trailId,
         trigger: 'hyperlink',
-        expectedUrl: url && !isIgnoredInternalUrl(url) ? url : undefined,
+        expectedUrl: url && !isExcludedTrailUrl(url) ? url : undefined,
         preboundTabId: tabId,
         createdAt: nowMs,
         expiresAt: nowMs + 10_000,
@@ -484,12 +504,15 @@ export class TrailEngine {
     title?: string;
   }): Promise<TrailNode | null> {
     const { tabId, url, transitionType, frameId, title } = params;
-    // Never create ghost nodes for subframes, internal placeholders, or t.co redirect hops.
+    // Never create ghost nodes for subframes, excluded/internal URLs, or t.co redirect hops.
     if (frameId !== 0 || isIgnoredInternalUrl(url)) {
       return null;
     }
     if (isRedirectShortenerUrl(url)) {
       await this.handleBeforeNavigate({ tabId, url, frameId });
+      return null;
+    }
+    if (isExcludedTrailUrl(url)) {
       return null;
     }
 
@@ -713,16 +736,7 @@ export class TrailEngine {
         trailId: params.trailId,
         nodeId: targetNode.id,
       };
-      const entry = {
-        tabId: params.tabId,
-        nodeId: targetNode.id,
-        enteredAt: nowMs,
-      };
-      draft.activeFocus = entry;
-      if (tabWindowId !== undefined) {
-        draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
-        draft.activeFocusByWindow[tabWindowId] = entry;
-      }
+      setActiveFocus(draft, tabWindowId, params.tabId, targetNode.id, nowMs);
     });
 
     this.broadcastToPanels({ type: 'TRAIL_UPDATED', trailId: params.trailId });
@@ -749,7 +763,7 @@ export class TrailEngine {
     }
 
     const patch: Partial<TrailNode> = {};
-    if (changeInfo.title && !isIgnoredInternalUrl(tab.url)) {
+    if (changeInfo.title && !isExcludedTrailUrl(tab.url)) {
       patch.title = changeInfo.title;
     }
     if (changeInfo.favIconUrl) {
@@ -769,16 +783,7 @@ export class TrailEngine {
     await this.sessionStore.update((draft) => {
       const mapping = draft.tabToNode[tabId];
       if (mapping) {
-        const entry = {
-          tabId,
-          nodeId: mapping.nodeId,
-          enteredAt: nowMs,
-        };
-        if (windowId !== undefined) {
-          draft.activeFocusByWindow = draft.activeFocusByWindow ?? {};
-          draft.activeFocusByWindow[windowId] = entry;
-        }
-        draft.activeFocus = entry;
+        setActiveFocus(draft, windowId, tabId, mapping.nodeId, nowMs);
         mappedNodeId = mapping.nodeId;
       }
     });
@@ -929,6 +934,9 @@ export class TrailEngine {
       isMultiTopicFeed?: boolean;
     }
   ): Promise<void> {
+    if (isExcludedTrailUrl(payload.url)) {
+      return;
+    }
     const { trail, node } = await this.ensureTrailForSourceTab(
       tab,
       payload.url,
