@@ -452,7 +452,7 @@ export class TrailEngine {
     if (!targetTrailId) return;
 
     const trail = await this.db.trails.get(targetTrailId);
-    if (!trail?.activeGroupId) return;
+    if (trail?.activeGroupId === undefined || trail.activeGroupId < 0) return;
 
     try {
       const [sourceTab, targetTab] = await Promise.all([
@@ -783,6 +783,9 @@ export class TrailEngine {
       if (mapping) {
         removedTrailId = mapping.trailId;
         delete draft.tabToNode[tabId];
+      }
+      if (draft.pendingRedirects && draft.pendingRedirects[tabId]) {
+        delete draft.pendingRedirects[tabId];
       }
       draft.pendingIntents = draft.pendingIntents.filter(
         (intent) =>

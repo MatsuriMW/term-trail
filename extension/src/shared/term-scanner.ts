@@ -136,22 +136,21 @@ function findEnglishSpans(
 
   let m: RegExpExecArray | null;
   while ((m = phraseRe.exec(text)) !== null) {
-    let phrase = m[0];
-    let start = m.index;
-    const rawWords = phrase.split(/\s+/);
+    const rawPhrase = m[0];
+    const tokenMatches = [...rawPhrase.matchAll(/[A-Za-z0-9-]+/g)];
     let left = 0;
-    let right = rawWords.length;
-    while (left < right && EN_STOP_WORDS.has(rawWords[left]!.toLowerCase())) {
-      start += rawWords[left]!.length + 1;
+    let right = tokenMatches.length;
+    while (left < right && EN_STOP_WORDS.has(tokenMatches[left]![0].toLowerCase())) {
       left++;
     }
-    while (right > left && EN_STOP_WORDS.has(rawWords[right - 1]!.toLowerCase())) {
+    while (right > left && EN_STOP_WORDS.has(tokenMatches[right - 1]![0].toLowerCase())) {
       right--;
     }
-    const trimmedWords = rawWords.slice(left, right);
-    if (trimmedWords.length < 2) continue;
-    phrase = trimmedWords.join(' ');
-    const end = start + phrase.length;
+    if (right - left < 2) continue;
+    const start = m.index + tokenMatches[left]!.index!;
+    const lastTok = tokenMatches[right - 1]!;
+    const end = m.index + lastTok.index! + lastTok[0].length;
+    const phrase = text.slice(start, end).replace(/\s+/g, ' ');
     results.push({ term: phrase, start, end });
     occupied.push([start, end]);
   }
