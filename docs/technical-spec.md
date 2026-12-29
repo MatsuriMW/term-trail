@@ -1,5 +1,6 @@
 # 术语探索思维链 Chrome 插件（Term Trail）落地技术方案
 
+> 说明：本文为公开架构设计参考；贡献规范、冻结边界与 PR 审查入口以根目录 [CONTRIBUTING.md](../CONTRIBUTING.md) 为准。
 > 版本：v2.3 · 2026-12-29（开源公开基线、右键顶级深挖、划词防误触与后置检索词全量对齐版）
 > 环境基线：本机实测 `Google Chrome 159.0.8154.113`（macOS）· `Node v24.12.0` · `WXT 0.21.5` · `TypeScript 5.9.3` · `pdfjs-dist 5.4.624`
 > 目标：把 **Wiseone 式术语预标与信源**、**X (Twitter) 深度适配**、**BYOK 隐私直连与思维链增强 AI**、**Chrome 原生 Tab Groups 自动成组**、**PDF 本地文本层**、**认知盲区资产** 与 **跨网站浏览思维链（Side Panel）** 打通为一条完整可验证的 Manifest V3 工程方案。

@@ -28,3 +28,7 @@ FUZZ_SEED=20261228 FUZZ_ITERS=200 npm run test:fuzz
 Every run writes `summary.json` under the system temp directory (`term-trail-verify-<stamp>-<pid>/summary.json`, keeping the newest 10 runs) and prints a single `Metrics:` summary line.
 
 Note: Linux CI runs on `ubuntu-latest` without a bundled Chrome binary, so `scripts/audit-release-zip.mjs` uses pure Node.js (`zlib.inflateRawSync`) with zero `unzip` dependency, and Chrome CDP E2E runs locally via `npm run test:e2e:chrome`.
+
+## Close-Out Re-Anchor
+
+Before marking a long-session change or PR ready, re-read `CONTRIBUTING.md` (`Non-Goals & Frozen Boundaries` and `Ranked Design Tradeoffs`) to verify the diff did not expand permissions, leak keys or host DOM mutations, or drift from intended scope.
